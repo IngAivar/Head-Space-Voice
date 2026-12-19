@@ -1,0 +1,8 @@
+build/
+dist/
+.packages/
+*.log
+oobe*
+stdin_*.txt
+probe.exe
+probe.pdb
