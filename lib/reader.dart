@@ -235,37 +235,101 @@ class _PagesState extends State<_Pages> {
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: SizedBox(
             height: widget.size.height,
-            child: PageView.builder(
-              controller: controller,
-              itemCount: count,
-              onPageChanged: (index) {
-                if (index != current) {
-                  setState(() => current = index);
-                  widget.owner.remember(at(index));
-                }
-              },
-              itemBuilder: (context, index) {
-                final l = layout;
-                if (l == null) {
-                  return _Page(id: widget.owner.widget.id, index: index);
-                }
-                return Center(
-                  child: Semantics(
-                    label: l.pages[index]
-                        .map(
-                          (p) => l.book.paragraphs[p.paragraph].substring(
-                            p.start,
-                            p.end,
+            child: LayoutBuilder(
+              builder: (context, bounds) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    excludeFromSemantics: true,
+                    onLongPress: () {},
+                    onTapUp: (tap) {
+                      final fraction = tap.localPosition.dx / bounds.maxWidth;
+                      if (fraction < 1 / 3 && current > 0) {
+                        go(current - 1);
+                      } else if (fraction > 2 / 3 && current < last) {
+                        go(current + 1);
+                      }
+                    },
+                    child: PageView.builder(
+                      controller: controller,
+                      itemCount: count,
+                      onPageChanged: (index) {
+                        if (index != current) {
+                          setState(() => current = index);
+                          widget.owner.remember(at(index));
+                        }
+                      },
+                      itemBuilder: (context, index) {
+                        final l = layout;
+                        if (l == null) {
+                          return _Page(
+                            id: widget.owner.widget.id,
+                            index: index,
+                          );
+                        }
+                        return Center(
+                          child: Semantics(
+                            label: l.pages[index]
+                                .map(
+                                  (p) => l.book.paragraphs[p.paragraph]
+                                      .substring(p.start, p.end),
+                                )
+                                .join(' '),
+                            child: CustomPaint(
+                              size: widget.size,
+                              painter: SheetPainter(l, index),
+                            ),
                           ),
-                        )
-                        .join(' '),
-                    child: CustomPaint(
-                      size: widget.size,
-                      painter: SheetPainter(l, index),
+                        );
+                      },
                     ),
                   ),
-                );
-              },
+                  if (preview != null)
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 8,
+                      child: IgnorePointer(
+                        child: Align(
+                          alignment: Alignment(
+                            last == 0 ? 0 : shown * 2 / last - 1,
+                            0,
+                          ),
+                          child: Material(
+                            color: _ink,
+                            elevation: 5,
+                            borderRadius: BorderRadius.circular(14),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              child: Text(
+                                previewTitle(chapters, shown),
+                                key: const ValueKey('reading-preview'),
+                                textAlign: TextAlign.center,
+                                maxLines:
+                                    ((bounds.maxHeight - 34) /
+                                            MediaQuery.textScalerOf(context)
+                                                .scale(23))
+                                        .floor()
+                                        .clamp(1, 6),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  height: 1.3,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xfffff8ef),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -313,12 +377,19 @@ class _PagesState extends State<_Pages> {
                       return Semantics(
                         label: 'Прогресс чтения',
                         value: '${shown + 1} из $count',
+                        increasedValue: shown < last
+                            ? '${shown + 2} из $count'
+                            : null,
+                        decreasedValue: shown > 0 ? '$shown из $count' : null,
                         onIncrease: shown < last ? () => go(shown + 1) : null,
                         onDecrease: shown > 0 ? () => go(shown - 1) : null,
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTapUp: (d) =>
                               go(page(d.localPosition.dx), jump: true),
+                          onHorizontalDragStart: (d) => setState(
+                            () => preview = page(d.localPosition.dx),
+                          ),
                           onHorizontalDragUpdate: (d) => setState(
                             () => preview = page(d.localPosition.dx),
                           ),
@@ -380,6 +451,13 @@ class _PagesState extends State<_Pages> {
       ],
     );
   }
+}
+
+String previewTitle(List<(int, String)> chapters, int page) {
+  for (final chapter in chapters.reversed) {
+    if (chapter.$1 <= page) return chapter.$2;
+  }
+  return 'Страница ${page + 1}';
 }
 
 class _Track extends CustomPainter {
