@@ -2,10 +2,20 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
-List<String> readBook(String path) {
+class BookText {
+  final List<String> paragraphs;
+  final Map<int, String> chapters;
+  BookText(this.paragraphs, this.chapters);
+}
+
+List<String> readBook(String path) => parseBook(path).paragraphs;
+
+BookText parseBook(String path) {
+  final chapters = <int, String>{};
   final file = File(path);
   const limit = 32 * 1024 * 1024;
   if (file.lengthSync() > 128 * 1024 * 1024) throw const FormatException();
@@ -31,6 +41,15 @@ List<String> readBook(String path) {
           'subtitle',
           'text-author',
         }.contains(node.name.local)) {
+          final parent = node.parentElement;
+          if (parent?.name.local == 'title' &&
+              parent!.childElements.first == node) {
+            final title = parent.childElements
+                .map((e) => e.innerText.trim())
+                .join(' ')
+                .trim();
+            if (title.isNotEmpty) chapters[paragraphs.length] = title;
+          }
           add(node.innerText);
         }
       }
@@ -56,6 +75,58 @@ List<String> readBook(String path) {
       for (final item in elements.where((e) => e.name.local == 'item'))
         item.getAttribute('id')!: item.getAttribute('href')!,
     };
+    final labels = <String, String>{};
+    void label(String base, String? href, String title) {
+      if (href == null || title.trim().isEmpty) return;
+      final uri = Uri(path: base).resolve(href);
+      labels[Uri.decodeComponent(uri.path) +
+          (uri.hasFragment
+              ? '#${Uri.decodeComponent(uri.fragment)}'
+              : '')] = title
+          .trim();
+    }
+
+    // Navigation is optional. A damaged index must not block reading the spine.
+    for (final item in elements.where((e) => e.name.local == 'item')) {
+      final ncx = item.getAttribute('media-type') == 'application/x-dtbncx+xml';
+      final nav =
+          item.getAttribute('properties')?.split(' ').contains('nav') ?? false;
+      if (!ncx && !nav) continue;
+      try {
+        final base = Uri.decodeComponent(
+          Uri(path: opf).resolve(item.getAttribute('href')!).path,
+        );
+        final markup = extract(base);
+        if (ncx) {
+          for (final point
+              in XmlDocument.parse(markup).descendants
+                  .whereType<XmlElement>()
+                  .where((e) => e.name.local == 'navPoint')) {
+            final target = point.childElements.firstWhere(
+              (e) => e.name.local == 'content',
+            );
+            label(
+              base,
+              target.getAttribute('src'),
+              point.childElements
+                  .firstWhere((e) => e.name.local == 'navLabel')
+                  .innerText,
+            );
+          }
+        } else {
+          final navs = html.parse(markup).querySelectorAll('nav');
+          final toc = navs.firstWhere(
+            (n) => n.attributes.values.contains('toc'),
+            orElse: () => navs.first,
+          );
+          for (final link in toc.querySelectorAll('a[href]')) {
+            label(base, link.attributes['href'], link.text);
+          }
+        }
+      } catch (_) {
+        continue;
+      }
+    }
     for (final ref in elements.where((e) => e.name.local == 'itemref')) {
       final href = items[ref.getAttribute('idref')]!;
       final name = Uri.decodeComponent(Uri(path: opf).resolve(href).path);
@@ -63,20 +134,64 @@ List<String> readBook(String path) {
       for (final node in body.querySelectorAll('script,style')) {
         node.remove();
       }
-      final blocks = body.querySelectorAll(
-        'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,div,section,td',
-      );
-      if (blocks.isEmpty) add(body.text);
-      for (final node in blocks) {
-        if (node.querySelector(
-              'p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,div,section,td',
-            ) ==
-            null) {
-          add(node.text);
+      final start = paragraphs.length;
+      final buffer = StringBuffer();
+      void flush() {
+        add(buffer.toString());
+        buffer.clear();
+      }
+
+      void visit(dom.Node node) {
+        if (node is dom.Text) {
+          buffer.write(node.data);
+          return;
         }
+        if (node is! dom.Element) return;
+        final heading = const {
+          'h1',
+          'h2',
+          'h3',
+          'h4',
+          'h5',
+          'h6',
+        }.contains(node.localName);
+        final block =
+            heading ||
+            const {
+              'p',
+              'div',
+              'section',
+              'article',
+              'li',
+              'pre',
+              'blockquote',
+              'td',
+              'br',
+              'hr',
+            }.contains(node.localName);
+        if (block) flush();
+        final target = labels['$name#${node.id}'];
+        if (target != null) chapters[paragraphs.length] = target;
+        if (heading && node.text.trim().isNotEmpty) {
+          chapters.putIfAbsent(
+            paragraphs.length,
+            () => node.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
+          );
+        }
+        for (final child in node.nodes) {
+          visit(child);
+        }
+        if (block) flush();
+      }
+
+      visit(body);
+      flush();
+      if (paragraphs.length > start && labels.containsKey(name)) {
+        chapters[start] = labels[name]!;
       }
     }
   }
   if (paragraphs.isEmpty) throw const FormatException();
-  return paragraphs;
+  chapters.removeWhere((index, _) => index >= paragraphs.length);
+  return BookText(paragraphs, chapters);
 }

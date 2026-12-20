@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    private val positions by lazy { getSharedPreferences("reading", MODE_PRIVATE) }
     private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
@@ -33,6 +34,19 @@ class MainActivity : FlutterActivity() {
                         .mapNotNull { dir -> dir.listFiles()?.singleOrNull()?.let { dir.name + "/" + it.name } })
                 } catch (_: Exception) {
                     result.error("read", "Не удалось открыть библиотеку", null)
+                }
+                "position", "save" -> try {
+                    val id = checkNotNull(call.argument<String>("id"))
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    if (call.method == "save") {
+                        val point = checkNotNull(call.argument<String>("point"))
+                        positions.edit().putString(id, point).apply()
+                        result.success(null)
+                    } else {
+                        result.success(positions.getString(id, "0:0"))
+                    }
+                } catch (_: Exception) {
+                    result.error("position", "Не удалось получить позицию", null)
                 }
                 "open", "page" -> {
                     val id = call.argument<String>("id")
@@ -57,6 +71,7 @@ class MainActivity : FlutterActivity() {
                     val book = checkNotNull(folder.listFiles()).single()
                     check(book.isFile && book.delete())
                     folder.delete()
+                    positions.edit().remove(id).apply()
                     result.success(null)
                 } catch (_: Exception) {
                     result.error("delete", "Не удалось удалить книгу", null)
