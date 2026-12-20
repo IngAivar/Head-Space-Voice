@@ -13,15 +13,16 @@ internal class BookCopies(private val library: File) {
         val original = checkNotNull(existing.first().listFiles()).single()
         val stem = original.nameWithoutExtension
             .replace(Regex("""(?:\s*\(\d+\))+$"""), "").ifBlank { original.nameWithoutExtension }
-        val used = existing.mapNotNull { it.name.substringAfter('-', "").toIntOrNull() }.toSet()
-        var number = 1
+        val used = existing.map { it.name.substringAfter('-', "0").toInt() }.toSet()
+        var number = 0
         while (number in used) number++
         val temp = File.createTempFile("copy", ".tmp", library)
         try {
             original.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
-            val folder = File(library, "$hash-$number")
+            val folder = File(library, if (number == 0) hash else "$hash-$number")
             check(folder.mkdir() || (folder.isDirectory && folder.listFiles()?.isEmpty() == true))
-            check(temp.renameTo(File(folder, "$stem ($number).${original.extension}")))
+            val title = if (number == 0) stem else "$stem ($number)"
+            check(temp.renameTo(File(folder, "$title.${original.extension}")))
         } finally {
             temp.delete()
         }

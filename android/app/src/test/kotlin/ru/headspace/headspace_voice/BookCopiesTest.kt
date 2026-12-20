@@ -15,12 +15,37 @@ class BookCopiesTest {
     }
 
     private fun remove(number: Int) {
-        val dir = File(root.root, "book-$number")
+        val dir = File(root.root, if (number == 0) "book" else "book-$number")
         check(dir.listFiles()!!.single().delete() && dir.delete())
     }
 
     private fun verify(number: Int) {
         assertEquals("original", File(root.root, "book-$number/HSV тест ($number).fb2").readText())
+    }
+
+    @Test fun missingBaseIsStillADuplicateAfterReopening() {
+        seed()
+        remove(0)
+        val reopened = BookCopies(root.root)
+        assertEquals(3, reopened.editions("book").size)
+        reopened.copyBook("book")
+        assertEquals("original", File(root.root, "book/HSV тест.fb2").readText())
+        (1..3).forEach { verify(it) }
+        assertEquals(4, BookCopies(root.root).editions("book").size)
+    }
+
+    @Test fun restoreBaseBeforeNumberedGapsAcrossRestarts() {
+        seed()
+        remove(0)
+        remove(1)
+        remove(2)
+        BookCopies(root.root).copyBook("book")
+        assertEquals("original", File(root.root, "book/HSV тест.fb2").readText())
+        assertEquals(listOf("book", "book-3"), BookCopies(root.root).editions("book").map { it.name })
+        BookCopies(root.root).copyBook("book")
+        verify(1)
+        BookCopies(root.root).copyBook("book")
+        (1..3).forEach { verify(it) }
     }
 
     @Test fun firstGapThenNextNumberAfterReopening() {
