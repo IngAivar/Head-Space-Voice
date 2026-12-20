@@ -1,3 +1,5 @@
+import 'reader.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -149,81 +151,99 @@ class _LibraryState extends State<Library> {
                             final entry = books[i];
                             final name = entry.split('/').last;
                             final dot = name.lastIndexOf('.');
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              decoration: BoxDecoration(
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Material(
                                 color: const Color(0xfffffcf7),
-                                border: Border.all(color: border),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.all(12),
-                                leading: const Icon(
-                                  Icons.book_outlined,
-                                  color: clay,
-                                  size: 32,
+                                shape: RoundedRectangleBorder(
+                                  side: const BorderSide(color: border),
+                                  borderRadius: BorderRadius.circular(16),
                                 ),
-                                trailing: IconButton(
-                                  tooltip: 'Удалить книгу',
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    color: clay,
-                                  ),
-                                  onPressed: busy
+                                clipBehavior: Clip.antiAlias,
+                                child: ListTile(
+                                  onTap: busy
                                       ? null
-                                      : () async {
-                                          final remove = await showDialog<bool>(
-                                            context: context,
-                                            builder: (context) => AlertDialog(
-                                              backgroundColor: const Color(
-                                                0xfffff8ef,
-                                              ),
-                                              insetPadding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 20,
-                                                  ),
-                                              scrollable: true,
-                                              content: Text(
-                                                'Удалить «${name.substring(0, dot)}» из библиотеки? Исходный файл останется на устройстве.',
-                                              ),
-                                              actions: [
-                                                TextButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        context,
-                                                        false,
-                                                      ),
-                                                  child: const Text('Отмена'),
-                                                ),
-                                                FilledButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        context,
-                                                        true,
-                                                      ),
-                                                  child: const Text('Удалить'),
-                                                ),
-                                              ],
+                                      : () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => Reader(
+                                              id: entry.split('/').first,
+                                              title: name.substring(0, dot),
                                             ),
-                                          );
-                                          if (remove == true && mounted) {
-                                            await load(
-                                              deleteId: entry.split('/').first,
-                                            );
-                                          }
-                                        },
-                                ),
-                                title: Text(
-                                  name.substring(0, dot),
-                                  style: const TextStyle(
-                                    fontFamily: 'serif',
-                                    fontSize: 19,
-                                    color: ink,
+                                          ),
+                                        ),
+                                  contentPadding: const EdgeInsets.all(12),
+                                  leading: const Icon(
+                                    Icons.book_outlined,
+                                    color: clay,
+                                    size: 32,
                                   ),
-                                ),
-                                subtitle: Text(
-                                  name.substring(dot + 1).toUpperCase(),
-                                  style: const TextStyle(color: clay),
+                                  trailing: IconButton(
+                                    tooltip: 'Удалить книгу',
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      color: clay,
+                                    ),
+                                    onPressed: busy
+                                        ? null
+                                        : () async {
+                                            final remove = await showDialog<bool>(
+                                              context: context,
+                                              builder: (context) => AlertDialog(
+                                                backgroundColor: const Color(
+                                                  0xfffff8ef,
+                                                ),
+                                                insetPadding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 20,
+                                                    ),
+                                                scrollable: true,
+                                                content: Text(
+                                                  'Удалить «${name.substring(0, dot)}» из библиотеки? Исходный файл останется на устройстве.',
+                                                ),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                          context,
+                                                          false,
+                                                        ),
+                                                    child: const Text('Отмена'),
+                                                  ),
+                                                  FilledButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                          context,
+                                                          true,
+                                                        ),
+                                                    child: const Text(
+                                                      'Удалить',
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            );
+                                            if (remove == true && mounted) {
+                                              await load(
+                                                deleteId: entry
+                                                    .split('/')
+                                                    .first,
+                                              );
+                                            }
+                                          },
+                                  ),
+                                  title: Text(
+                                    name.substring(0, dot),
+                                    style: const TextStyle(
+                                      fontFamily: 'serif',
+                                      fontSize: 19,
+                                      color: ink,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    name.substring(dot + 1).toUpperCase(),
+                                    style: const TextStyle(color: clay),
+                                  ),
                                 ),
                               ),
                             );

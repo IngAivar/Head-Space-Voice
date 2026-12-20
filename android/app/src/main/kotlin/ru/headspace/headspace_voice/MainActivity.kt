@@ -12,6 +12,13 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    override fun onDestroy() {
+        reader.shutdownNow()
+        super.onDestroy()
+    }
+
     private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
@@ -26,6 +33,22 @@ class MainActivity : FlutterActivity() {
                         .mapNotNull { dir -> dir.listFiles()?.singleOrNull()?.let { dir.name + "/" + it.name } })
                 } catch (_: Exception) {
                     result.error("read", "Не удалось открыть библиотеку", null)
+                }
+                "open", "page" -> {
+                    val id = call.argument<String>("id")
+                    val page = call.argument<Int>("page")
+                    reader.execute {
+                        try {
+                            require(id != null && id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                            val file = checkNotNull(File(library, id).listFiles()).single()
+                            val value = if (file.extension.equals("pdf", true)) {
+                                pdfPage(file, page)
+                            } else file.absolutePath
+                            runOnUiThread { result.success(value) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("open", "Не удалось открыть файл", null) }
+                        }
+                    }
                 }
                 "delete" -> try {
                     val id = call.arguments as String

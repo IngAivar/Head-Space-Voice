@@ -62,4 +62,21 @@ void main() {
     expect(books, ['id/Детство.epub']);
     expect(find.text('Детство (1)'), findsNothing);
   });
+  testWidgets('Ошибка чтения и возврат в библиотеку', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        if (call.method == 'list') return ['id/Тест.pdf'];
+        throw PlatformException(code: 'open');
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Тест'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Не удалось открыть книгу'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Ваша библиотека'), findsOneWidget);
+  });
 }
