@@ -81,4 +81,35 @@ void main() {
     expect(layout.locate((1, 0)), 1);
     expect(layout.place(1), (1, 0));
   });
+  test(
+    'Smaller type and fullscreen fit more text without losing the anchor',
+    () async {
+      final normal = Layout(book, const Size(280, 416), TextScaler.noScaling);
+      await normal.paginate();
+      final selected = normal.place(5);
+      final small = Layout(book, normal.size, normal.scaler, fontSize: 14);
+      final hidden = Layout(
+        book,
+        const Size(280, 600),
+        normal.scaler,
+        fontSize: 14,
+      );
+      await small.paginate();
+      await hidden.paginate();
+      expect(normal.fontSize, 18);
+      expect(small.pages.length, lessThan(normal.pages.length));
+      expect(hidden.pages.length, lessThan(small.pages.length));
+      for (final l in [small, hidden, small, normal]) {
+        expect(
+          l.pages[l.locate(selected)].any(
+            (part) =>
+                part.paragraph == selected.$1 &&
+                part.start <= selected.$2 &&
+                selected.$2 < part.end,
+          ),
+          isTrue,
+        );
+      }
+    },
+  );
 }

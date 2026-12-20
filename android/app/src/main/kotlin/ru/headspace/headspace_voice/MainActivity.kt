@@ -35,6 +35,13 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     result.error("read", "Не удалось открыть библиотеку", null)
                 }
+                "fontSize" -> {
+                    val size = call.arguments as? Int
+                    if (size != null && size in 12..30) {
+                        positions.edit().putInt("fontSize", size).apply()
+                    }
+                    result.success(positions.getInt("fontSize", 18))
+                }
                 "position", "save" -> try {
                     val id = checkNotNull(call.argument<String>("id"))
                     require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))

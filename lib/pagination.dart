@@ -22,7 +22,8 @@ class Layout {
   final Size size;
   final TextScaler scaler;
   final List<List<Fragment>> pages = [];
-  Layout(this.book, this.size, this.scaler);
+  final double fontSize;
+  Layout(this.book, this.size, this.scaler, {this.fontSize = 18});
 
   TextPainter painter(int index) {
     final heading = book.chapters.containsKey(index);
@@ -31,7 +32,7 @@ class Layout {
         text: book.paragraphs[index],
         style: TextStyle(
           fontFamily: 'serif',
-          fontSize: heading ? 20 : 18,
+          fontSize: heading ? fontSize + 2 : fontSize,
           height: 1.45,
           fontWeight: heading ? FontWeight.bold : FontWeight.normal,
           color: const Color(0xff402d23),

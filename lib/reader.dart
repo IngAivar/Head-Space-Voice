@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'book_text.dart';
 import 'pagination.dart';
+import 'page_turn.dart';
 
 const _books = MethodChannel('books');
 
@@ -19,6 +20,25 @@ class _ReaderState extends State<Reader> {
   late final content = open();
   Place point = (0, 0);
   Place? previous;
+  bool hidden = false;
+  int fontSize = 18;
+  // Retain one layout per display mode only while this book is open.
+  final layouts = <bool, Layout>{};
+  static const sizes = [12, 14, 16, 18, 20, 22, 24, 26, 28];
+
+  void toggleBars() {
+    setState(() => hidden = !hidden);
+    SystemChrome.setEnabledSystemUIMode(
+      hidden ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
+  @override
+  void dispose() {
+    if (hidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
   Future<Object> open() async {
     final result = await _books.invokeMethod<Object>('open', {'id': widget.id});
     final saved = await _books.invokeMethod<String>('position', {
@@ -29,6 +49,7 @@ class _ReaderState extends State<Reader> {
       point = (int.tryParse(parts.first) ?? 0, int.tryParse(parts.last) ?? 0);
     }
     if (result is int) return result;
+    fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
     return compute(parseBook, result as String);
   }
 
@@ -41,62 +62,115 @@ class _ReaderState extends State<Reader> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      foregroundColor: const Color(0xff492f24),
-      leading: BackButton(onPressed: () => Navigator.pop(context)),
-      title: Text(
-        widget.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontFamily: 'serif', fontSize: 20),
-      ),
-    ),
-    body: SafeArea(
-      child: FutureBuilder<Object>(
-        future: content,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(28),
-                child: Text(
-                  'Не удалось открыть книгу. Возможно, файл повреждён, защищён или слишком велик.',
-                  textAlign: TextAlign.center,
+  Widget build(BuildContext context) => FutureBuilder<Object>(
+    future: content,
+    builder: (context, snapshot) => Scaffold(
+      appBar: hidden
+          ? null
+          : AppBar(
+              actions: [
+                if (snapshot.data is BookText)
+                  PopupMenuButton<int>(
+                    tooltip: 'Размер текста',
+                    color: const Color(0xfffff8ef),
+                    position: PopupMenuPosition.under,
+                    onSelected: (value) {
+                      setState(() => fontSize = value);
+                      _books.invokeMethod<int>('fontSize', value);
+                    },
+                    itemBuilder: (_) => [
+                      for (final size in sizes)
+                        PopupMenuItem(
+                          value: size,
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 32,
+                                child: size == fontSize
+                                    ? const Icon(Icons.check, color: _clay)
+                                    : null,
+                              ),
+                              Text(
+                                '$size',
+                                style: TextStyle(
+                                  fontFamily: 'serif',
+                                  color: _ink,
+                                  fontSize: size.toDouble(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 18),
+                      child: Center(
+                        child: Text(
+                          'Aa',
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontFamily: 'serif',
+                            color: _clay,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+              foregroundColor: const Color(0xff492f24),
+              leading: BackButton(onPressed: () => Navigator.pop(context)),
+              title: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontFamily: 'serif', fontSize: 20),
+              ),
+            ),
+      body: SafeArea(
+        child: Builder(
+          builder: (context) {
+            if (snapshot.hasError) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(28),
+                  child: Text(
+                    'Не удалось открыть книгу. Возможно, файл повреждён, защищён или слишком велик.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              );
+            }
+            if (!snapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final data = snapshot.data!;
+            final scaler = MediaQuery.textScalerOf(context);
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final size = Size(
+                      box.maxWidth - (data is int ? 0 : 40),
+                      box.maxHeight - (hidden ? 16 : 112),
+                    );
+                    if (size.width < 40 || size.height < 40) {
+                      return const Center(child: Text('Увеличьте окно'));
+                    }
+                    return _Pages(
+                      key: ValueKey((size, scaler, fontSize, hidden)),
+                      owner: this,
+                      data: data,
+                      size: size,
+                      scaler: scaler,
+                    );
+                  },
                 ),
               ),
             );
-          }
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final data = snapshot.data!;
-          final scaler = MediaQuery.textScalerOf(context);
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final size = Size(
-                    box.maxWidth - (data is int ? 0 : 40),
-                    box.maxHeight - 112,
-                  );
-                  if (size.width < 40 || size.height < 40) {
-                    return const Center(child: Text('Увеличьте окно'));
-                  }
-                  return _Pages(
-                    key: ValueKey((size, scaler)),
-                    owner: this,
-                    data: data,
-                    size: size,
-                    scaler: scaler,
-                  );
-                },
-              ),
-            ),
-          );
-        },
+          },
+        ),
       ),
     ),
   );
@@ -121,7 +195,13 @@ class _Pages extends StatefulWidget {
   State<_Pages> createState() => _PagesState();
 }
 
-class _PagesState extends State<_Pages> {
+class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
+  late final turn = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+  int? outgoing;
+  final images = <int, Future<Uint8List?>>{};
   Layout? layout;
   late int count, current;
   PageController? controller;
@@ -139,9 +219,23 @@ class _PagesState extends State<_Pages> {
     try {
       final data = widget.data;
       if (data is BookText) {
-        final l = Layout(data, widget.size, widget.scaler);
-        await l.paginate(cancelled: () => !mounted);
-        if (!mounted) return;
+        final owner = widget.owner;
+        final mode = owner.hidden;
+        var l = owner.layouts[mode];
+        if (l == null ||
+            l.size != widget.size ||
+            l.scaler != widget.scaler ||
+            l.fontSize != owner.fontSize) {
+          l = Layout(
+            data,
+            widget.size,
+            widget.scaler,
+            fontSize: owner.fontSize.toDouble(),
+          );
+          await l.paginate(cancelled: () => !mounted);
+          if (!mounted) return;
+          owner.layouts[mode] = l;
+        }
         layout = l;
         count = l.pages.length;
         for (final e in data.chapters.entries) {
@@ -163,18 +257,64 @@ class _PagesState extends State<_Pages> {
   Place at(int index) => layout?.place(index) ?? (index, 0);
   @override
   void dispose() {
+    turn.dispose();
     controller?.dispose();
     super.dispose();
   }
 
-  void go(int index, {bool jump = false, bool undo = false}) {
+  void stopTurn() {
+    if (outgoing == null) return;
+    turn.stop();
+    setState(() => outgoing = null);
+  }
+
+  void go(
+    int index, {
+    bool jump = false,
+    bool undo = false,
+    bool paper = false,
+  }) {
+    stopTurn();
     if (index == current && !undo) return;
+    if (paper) {
+      outgoing = current;
+      turn.forward(from: 0).whenComplete(() {
+        if (mounted) setState(() => outgoing = null);
+      });
+    }
     if (jump) widget.owner.previous = widget.owner.point;
     final target = undo ? widget.owner.previous! : at(index);
     if (undo) widget.owner.previous = null;
     setState(() => current = index);
     widget.owner.remember(target);
     controller!.jumpToPage(index);
+  }
+
+  Widget sheet(BuildContext context, int index) {
+    final l = layout;
+    if (l == null) {
+      images.removeWhere(
+        (key, _) => (key - current).abs() > 1 && key != outgoing,
+      );
+      final image = images.putIfAbsent(
+        index,
+        () => _books.invokeMethod<Uint8List>('page', {
+          'id': widget.owner.widget.id,
+          'page': index,
+        }),
+      );
+      return _Page(image: image, index: index);
+    }
+    return Center(
+      child: Semantics(
+        label: l.pages[index]
+            .map(
+              (p) => l.book.paragraphs[p.paragraph].substring(p.start, p.end),
+            )
+            .join(' '),
+        child: CustomPaint(size: widget.size, painter: SheetPainter(l, index)),
+      ),
+    );
   }
 
   Future<void> contents() async {
@@ -219,8 +359,11 @@ class _PagesState extends State<_Pages> {
   @override
   Widget build(BuildContext context) {
     if (failed) {
-      return const Center(
-        child: Text('Не удалось разместить текст. Увеличьте окно.'),
+      return Center(
+        child: TextButton(
+          onPressed: widget.owner.toggleBars,
+          child: const Text('Текст не помещается. Сменить режим чтения'),
+        ),
       );
     }
     if (controller == null) {
@@ -245,12 +388,15 @@ class _PagesState extends State<_Pages> {
                     onLongPress: () {},
                     onTapUp: (tap) {
                       final fraction = tap.localPosition.dx / bounds.maxWidth;
-                      if (fraction < 1 / 3 && current > 0) {
-                        go(current - 1);
+                      if (fraction >= 1 / 3 && fraction <= 2 / 3) {
+                        widget.owner.toggleBars();
+                      } else if (fraction < 1 / 3 && current > 0) {
+                        go(current - 1, paper: true);
                       } else if (fraction > 2 / 3 && current < last) {
-                        go(current + 1);
+                        go(current + 1, paper: true);
                       }
                     },
+                    onTapDown: (_) => stopTurn(),
                     child: PageView.builder(
                       controller: controller,
                       itemCount: count,
@@ -260,31 +406,22 @@ class _PagesState extends State<_Pages> {
                           widget.owner.remember(at(index));
                         }
                       },
-                      itemBuilder: (context, index) {
-                        final l = layout;
-                        if (l == null) {
-                          return _Page(
-                            id: widget.owner.widget.id,
-                            index: index,
-                          );
-                        }
-                        return Center(
-                          child: Semantics(
-                            label: l.pages[index]
-                                .map(
-                                  (p) => l.book.paragraphs[p.paragraph]
-                                      .substring(p.start, p.end),
-                                )
-                                .join(' '),
-                            child: CustomPaint(
-                              size: widget.size,
-                              painter: SheetPainter(l, index),
-                            ),
-                          ),
-                        );
-                      },
+                      itemBuilder: sheet,
                     ),
                   ),
+                  if (outgoing != null)
+                    IgnorePointer(
+                      child: ExcludeSemantics(
+                        child: PageTurn(
+                          animation: turn,
+                          forward: outgoing! < current,
+                          child: ColoredBox(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            child: sheet(context, outgoing!),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (preview != null)
                     Positioned(
                       left: 16,
@@ -333,121 +470,125 @@ class _PagesState extends State<_Pages> {
             ),
           ),
         ),
-        SizedBox(
-          height: 96,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Column(
-              children: [
-                SizedBox(
-                  height: 24,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+        if (!widget.owner.hidden)
+          SizedBox(
+            height: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 24,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: FittedBox(
+                              child: Text(
+                                'Стр. ${shown + 1} из $count',
+                                style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                          FittedBox(
+                            child: Text(
+                              '${last == 0 ? 100 : (shown * 100 / last).floor()}%',
+                              style: const TextStyle(
+                                color: _clay,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 28,
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        int page(double x) =>
+                            (((x - 8) / (box.maxWidth - 16)).clamp(0, 1) * last)
+                                .round();
+                        return Semantics(
+                          label: 'Прогресс чтения',
+                          value: '${shown + 1} из $count',
+                          increasedValue: shown < last
+                              ? '${shown + 2} из $count'
+                              : null,
+                          decreasedValue: shown > 0 ? '$shown из $count' : null,
+                          onIncrease: shown < last ? () => go(shown + 1) : null,
+                          onDecrease: shown > 0 ? () => go(shown - 1) : null,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapUp: (d) =>
+                                go(page(d.localPosition.dx), jump: true),
+                            onHorizontalDragStart: (d) => setState(
+                              () => preview = page(d.localPosition.dx),
+                            ),
+                            onHorizontalDragUpdate: (d) => setState(
+                              () => preview = page(d.localPosition.dx),
+                            ),
+                            onHorizontalDragCancel: () =>
+                                setState(() => preview = null),
+                            onHorizontalDragEnd: (d) {
+                              final target = preview ?? current;
+                              setState(() => preview = null);
+                              go(target, jump: true);
+                            },
+                            child: CustomPaint(
+                              size: box.biggest,
+                              painter: _Track(shown, last, chapters),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  SizedBox(
+                    height: 44,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Flexible(
-                          child: FittedBox(
-                            child: Text(
-                              'Стр. ${shown + 1} из $count',
-                              style: const TextStyle(color: _ink, fontSize: 14),
-                            ),
-                          ),
-                        ),
-                        FittedBox(
-                          child: Text(
-                            '${last == 0 ? 100 : (shown * 100 / last).floor()}%',
-                            style: const TextStyle(
+                        if (chapters.isNotEmpty)
+                          IconButton(
+                            tooltip: 'Оглавление',
+                            icon: const Icon(
+                              Icons.format_list_bulleted,
                               color: _clay,
-                              fontWeight: FontWeight.w600,
                             ),
+                            onPressed: contents,
                           ),
+                        IconButton(
+                          tooltip: 'Предыдущая страница',
+                          icon: const Icon(Icons.chevron_left),
+                          onPressed: current > 0 ? () => go(current - 1) : null,
+                        ),
+                        if (previous != null)
+                          IconButton(
+                            tooltip: 'Вернуться к месту чтения',
+                            icon: const Icon(Icons.undo, color: _clay),
+                            onPressed: () => go(locate(previous), undo: true),
+                          ),
+                        IconButton(
+                          tooltip: 'Следующая страница',
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: current < last
+                              ? () => go(current + 1)
+                              : null,
                         ),
                       ],
                     ),
                   ),
-                ),
-                SizedBox(
-                  height: 28,
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      int page(double x) =>
-                          (((x - 8) / (box.maxWidth - 16)).clamp(0, 1) * last)
-                              .round();
-                      return Semantics(
-                        label: 'Прогресс чтения',
-                        value: '${shown + 1} из $count',
-                        increasedValue: shown < last
-                            ? '${shown + 2} из $count'
-                            : null,
-                        decreasedValue: shown > 0 ? '$shown из $count' : null,
-                        onIncrease: shown < last ? () => go(shown + 1) : null,
-                        onDecrease: shown > 0 ? () => go(shown - 1) : null,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapUp: (d) =>
-                              go(page(d.localPosition.dx), jump: true),
-                          onHorizontalDragStart: (d) => setState(
-                            () => preview = page(d.localPosition.dx),
-                          ),
-                          onHorizontalDragUpdate: (d) => setState(
-                            () => preview = page(d.localPosition.dx),
-                          ),
-                          onHorizontalDragCancel: () =>
-                              setState(() => preview = null),
-                          onHorizontalDragEnd: (d) {
-                            final target = preview ?? current;
-                            setState(() => preview = null);
-                            go(target, jump: true);
-                          },
-                          child: CustomPaint(
-                            size: box.biggest,
-                            painter: _Track(shown, last, chapters),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                SizedBox(
-                  height: 44,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      if (chapters.isNotEmpty)
-                        IconButton(
-                          tooltip: 'Оглавление',
-                          icon: const Icon(
-                            Icons.format_list_bulleted,
-                            color: _clay,
-                          ),
-                          onPressed: contents,
-                        ),
-                      IconButton(
-                        tooltip: 'Предыдущая страница',
-                        icon: const Icon(Icons.chevron_left),
-                        onPressed: current > 0 ? () => go(current - 1) : null,
-                      ),
-                      if (previous != null)
-                        IconButton(
-                          tooltip: 'Вернуться к месту чтения',
-                          icon: const Icon(Icons.undo, color: _clay),
-                          onPressed: () => go(locate(previous), undo: true),
-                        ),
-                      IconButton(
-                        tooltip: 'Следующая страница',
-                        icon: const Icon(Icons.chevron_right),
-                        onPressed: current < last
-                            ? () => go(current + 1)
-                            : null,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -493,19 +634,10 @@ class _Track extends CustomPainter {
       old.page != page || old.last != last || old.chapters != chapters;
 }
 
-class _Page extends StatefulWidget {
-  final String id;
+class _Page extends StatelessWidget {
+  final Future<Uint8List?> image;
   final int index;
-  const _Page({required this.id, required this.index});
-  @override
-  State<_Page> createState() => _PageState();
-}
-
-class _PageState extends State<_Page> {
-  late final image = _books.invokeMethod<Uint8List>('page', {
-    'id': widget.id,
-    'page': widget.index,
-  });
+  const _Page({required this.image, required this.index});
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
@@ -519,7 +651,7 @@ class _PageState extends State<_Page> {
           aspectRatio: 0.71,
           child: Center(
             child: snapshot.hasError
-                ? Text('Страница ${widget.index + 1} недоступна')
+                ? Text('Страница ${index + 1} недоступна')
                 : const CircularProgressIndicator(),
           ),
         );
