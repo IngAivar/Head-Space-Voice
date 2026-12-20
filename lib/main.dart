@@ -206,10 +206,11 @@ class _LibraryState extends State<Library> {
                                               ],
                                             ),
                                           );
-                                          if (remove == true && mounted)
+                                          if (remove == true && mounted) {
                                             await load(
                                               deleteId: entry.split('/').first,
                                             );
+                                          }
                                         },
                                 ),
                                 title: Text(
