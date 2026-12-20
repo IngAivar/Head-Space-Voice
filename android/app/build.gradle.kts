@@ -1,3 +1,6 @@
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -46,4 +49,29 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+
+// Regenerate launcher resources from the original artwork with :app:launcherIcons.
+tasks.register("launcherIcons") {
+    val source = file("../../assets/launcher.png")
+    val res = file("src/main/res")
+    doLast {
+        val artwork = ImageIO.read(source)
+        fun render(path: String, size: Int, crop: Int) {
+            val bitmap = BufferedImage(size, size, BufferedImage.TYPE_INT_RGB)
+            val g = bitmap.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            val start = (artwork.width - crop) / 2
+            g.drawImage(artwork, 0, 0, size, size, start, start, start + crop, start + crop, null)
+            g.dispose()
+            val output = res.resolve(path)
+            output.parentFile.mkdirs()
+            ImageIO.write(bitmap, "png", output)
+        }
+        mapOf("mdpi" to 48, "hdpi" to 72, "xhdpi" to 96, "xxhdpi" to 144, "xxxhdpi" to 192)
+            .forEach { (density, size) -> render("mipmap-$density/ic_launcher.png", size, 728) }
+        // Android masks the central 72 dp of the 108 dp foreground.
+        render("drawable-nodpi/launcher_art.png", 432, 1024)
+    }
 }
