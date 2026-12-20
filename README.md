@@ -21,3 +21,9 @@
 
 - `gui_test.py` — Qt-smoke тест (окно `420x160`, проверка PySide6)
 - `qt_smoke.spec` — spec PyInstaller для onefile-сборки
+
+## Headspace Voice для Android
+
+Текущая версия использует Flutter 3.50.3 и Dart. Команды из корня проекта — `flutter pub get`, `flutter test`, `flutter run` и `flutter build apk --debug`.
+
+Кнопка «Добавить книгу» открывает системный выбор файла. Приложение проверяет расширение EPUB, FB2 или PDF и непустой размер. Копии сохраняются в files/books по SHA-256 содержимого. При удалении приложения локальные копии удаляются. Оригиналы остаются на месте.
