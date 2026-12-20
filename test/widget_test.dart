@@ -21,5 +21,45 @@ void main() {
     expect(find.text('Война и мир'), findsOneWidget);
     expect(find.text('FB2'), findsOneWidget);
   });
-}
+  testWidgets('Копирование и удаление требуют подтверждения', (tester) async {
+    final books = ['id/Детство.epub'];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        switch (call.method) {
+          case 'list':
+            return books;
+          case 'add':
+            return 'id';
+          case 'copy':
+            expect(call.arguments, 'id');
+            books.add('id-1/Детство (1).epub');
+          case 'delete':
+            expect(call.arguments, 'id-1');
+            books.removeLast();
+        }
+        return null;
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
 
+    await tap(find.text('Добавить книгу'));
+    await tap(find.text('Отмена'));
+    expect(books, hasLength(1));
+    await tap(find.text('Добавить книгу'));
+    await tap(find.text('Добавить копию'));
+    expect(find.text('Детство (1)'), findsOneWidget);
+    await tap(find.byTooltip('Удалить книгу').last);
+    await tap(find.text('Отмена'));
+    expect(books, hasLength(2));
+    await tap(find.byTooltip('Удалить книгу').last);
+    await tap(find.text('Удалить'));
+    expect(books, ['id/Детство.epub']);
+    expect(find.text('Детство (1)'), findsNothing);
+  });
+}

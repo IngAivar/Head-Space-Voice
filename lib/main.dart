@@ -34,15 +34,44 @@ class _LibraryState extends State<Library> {
     load();
   }
 
-  Future<void> load({bool add = false}) async {
+  Future<void> load({bool add = false, String? deleteId}) async {
     setState(() => busy = true);
     try {
-      if (add) await channel.invokeMethod<void>('add');
+      if (deleteId != null) {
+        await channel.invokeMethod<void>('delete', deleteId);
+      }
+      if (add) {
+        final hash = await channel.invokeMethod<String>('add');
+        if (hash != null && mounted) {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              backgroundColor: const Color(0xfffff8ef),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 20),
+              content: const Text(
+                'Эта книга уже есть в библиотеке. Добавить её как дубликат?',
+                style: TextStyle(color: ink, fontSize: 16),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Добавить копию'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed == true) await channel.invokeMethod<void>('copy', hash);
+        }
+      }
       final names = await channel.invokeListMethod<String>('list');
       books = names ?? [];
       failed = false;
     } catch (error) {
-      failed = !add;
+      failed = !add && deleteId == null;
       if (mounted) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -117,7 +146,8 @@ class _LibraryState extends State<Library> {
                       : ListView.builder(
                           itemCount: books.length,
                           itemBuilder: (context, i) {
-                            final name = books[i];
+                            final entry = books[i];
+                            final name = entry.split('/').last;
                             final dot = name.lastIndexOf('.');
                             return Container(
                               margin: const EdgeInsets.only(bottom: 12),
@@ -132,6 +162,55 @@ class _LibraryState extends State<Library> {
                                   Icons.book_outlined,
                                   color: clay,
                                   size: 32,
+                                ),
+                                trailing: IconButton(
+                                  tooltip: 'Удалить книгу',
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: clay,
+                                  ),
+                                  onPressed: busy
+                                      ? null
+                                      : () async {
+                                          final remove = await showDialog<bool>(
+                                            context: context,
+                                            builder: (context) => AlertDialog(
+                                              backgroundColor: const Color(
+                                                0xfffff8ef,
+                                              ),
+                                              insetPadding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 20,
+                                                  ),
+                                              scrollable: true,
+                                              content: Text(
+                                                'Удалить «${name.substring(0, dot)}» из библиотеки? Исходный файл останется на устройстве.',
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(
+                                                        context,
+                                                        false,
+                                                      ),
+                                                  child: const Text('Отмена'),
+                                                ),
+                                                FilledButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(
+                                                        context,
+                                                        true,
+                                                      ),
+                                                  child: const Text('Удалить'),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                          if (remove == true && mounted)
+                                            await load(
+                                              deleteId: entry.split('/').first,
+                                            );
+                                        },
                                 ),
                                 title: Text(
                                   name.substring(0, dot),
@@ -174,4 +253,3 @@ class _LibraryState extends State<Library> {
     ),
   );
 }
-

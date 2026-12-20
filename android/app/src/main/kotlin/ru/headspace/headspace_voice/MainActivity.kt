@@ -22,9 +22,32 @@ class MainActivity : FlutterActivity() {
                 "list" -> try {
                     result.success(checkNotNull(library.listFiles()).filter { it.isDirectory }
                         .sortedByDescending { it.lastModified() }
-                        .mapNotNull { it.listFiles()?.firstOrNull()?.name })
+                        .mapNotNull { dir -> dir.listFiles()?.singleOrNull()?.let { dir.name + "/" + it.name } })
                 } catch (_: Exception) {
                     result.error("read", "Не удалось открыть библиотеку", null)
+                }
+                "delete" -> try {
+                    val id = call.arguments as String
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    val folder = File(library, id)
+                    val book = checkNotNull(folder.listFiles()).single()
+                    check(book.isFile && book.delete())
+                    folder.delete()
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("delete", "Не удалось удалить книгу", null)
+                }
+                "copy" -> {
+                    val hash = call.arguments as? String
+                    thread {
+                        try {
+                            require(hash != null && hash.matches(Regex("[0-9a-f]{64}")))
+                            copyBook(hash)
+                            runOnUiThread { result.success(null) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("copy", "Не удалось сохранить копию", null) }
+                        }
+                    }
                 }
                 "add" -> {
                     pending = result
@@ -50,12 +73,42 @@ class MainActivity : FlutterActivity() {
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) return reply.success(null)
         thread {
-            val error = try { importBook(uri) } catch (_: Exception) {
+            val error = try { importBook(uri) } catch (duplicate: Duplicate) {
+                runOnUiThread { reply.success(duplicate.hash) }
+                return@thread
+            } catch (_: Exception) {
                 "Не удалось сохранить книгу. Проверьте файл и свободное место."
             }
             runOnUiThread {
                 if (error == null) reply.success(null) else reply.error("import", error, null)
             }
+        }
+    }
+
+    private class Duplicate(val hash: String) : Exception()
+
+    private fun editions(hash: String) = checkNotNull(library.listFiles()).filter {
+        it.isDirectory && it.name.substringBefore('-') == hash && it.listFiles()?.size == 1
+    }.sortedBy { it.name.substringAfter('-', "0").toInt() }
+
+    @Synchronized
+    private fun copyBook(hash: String) {
+        val existing = editions(hash)
+        val original = checkNotNull(existing.first().listFiles()).single()
+        val stem = original.nameWithoutExtension
+            .replace(Regex("""(?:\s*\(\d+\))+$"""), "").ifBlank { original.nameWithoutExtension }
+        val names = checkNotNull(library.listFiles()).filter { it.isDirectory }
+            .flatMap { it.listFiles().orEmpty().toList() }.map { it.nameWithoutExtension }.toSet()
+        var number = existing.last().name.substringAfter('-', "0").toInt() + 1
+        while ("$stem ($number)" in names || File(library, "$hash-$number").exists()) number++
+        val temp = File.createTempFile("copy", ".tmp", library)
+        try {
+            original.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
+            val folder = File(library, "$hash-$number")
+            check(folder.mkdir())
+            check(temp.renameTo(File(folder, "$stem ($number).${original.extension}")))
+        } finally {
+            temp.delete()
         }
     }
 
@@ -82,7 +135,7 @@ class MainActivity : FlutterActivity() {
             }
             if (temp.length() == 0L) return "Файл пуст"
             val folder = File(library, digest.digest().joinToString("") { "%02x".format(it) })
-            if (folder.listFiles()?.isNotEmpty() == true) return "Эта книга уже в библиотеке"
+            if (editions(folder.name).isNotEmpty()) throw Duplicate(folder.name)
             check(folder.isDirectory || folder.mkdir())
             check(temp.renameTo(File(folder, name)))
             return null
