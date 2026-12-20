@@ -75,3 +75,5 @@ tasks.register("launcherIcons") {
         render("drawable-nodpi/launcher_art.png", 432, 1024)
     }
 }
+
+dependencies { testImplementation("junit:junit:4.13.2") }

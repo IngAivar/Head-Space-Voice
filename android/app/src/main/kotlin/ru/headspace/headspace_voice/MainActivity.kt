@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
 
@@ -42,7 +43,7 @@ class MainActivity : FlutterActivity() {
                     thread {
                         try {
                             require(hash != null && hash.matches(Regex("[0-9a-f]{64}")))
-                            copyBook(hash)
+                            copies.copyBook(hash)
                             runOnUiThread { result.success(null) }
                         } catch (_: Exception) {
                             runOnUiThread { result.error("copy", "Не удалось сохранить копию", null) }
@@ -87,31 +88,6 @@ class MainActivity : FlutterActivity() {
 
     private class Duplicate(val hash: String) : Exception()
 
-    private fun editions(hash: String) = checkNotNull(library.listFiles()).filter {
-        it.isDirectory && it.name.substringBefore('-') == hash && it.listFiles()?.size == 1
-    }.sortedBy { it.name.substringAfter('-', "0").toInt() }
-
-    @Synchronized
-    private fun copyBook(hash: String) {
-        val existing = editions(hash)
-        val original = checkNotNull(existing.first().listFiles()).single()
-        val stem = original.nameWithoutExtension
-            .replace(Regex("""(?:\s*\(\d+\))+$"""), "").ifBlank { original.nameWithoutExtension }
-        val names = checkNotNull(library.listFiles()).filter { it.isDirectory }
-            .flatMap { it.listFiles().orEmpty().toList() }.map { it.nameWithoutExtension }.toSet()
-        var number = existing.last().name.substringAfter('-', "0").toInt() + 1
-        while ("$stem ($number)" in names || File(library, "$hash-$number").exists()) number++
-        val temp = File.createTempFile("copy", ".tmp", library)
-        try {
-            original.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
-            val folder = File(library, "$hash-$number")
-            check(folder.mkdir())
-            check(temp.renameTo(File(folder, "$stem ($number).${original.extension}")))
-        } finally {
-            temp.delete()
-        }
-    }
-
     private fun importBook(uri: Uri): String? {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: ""
@@ -135,7 +111,7 @@ class MainActivity : FlutterActivity() {
             }
             if (temp.length() == 0L) return "Файл пуст"
             val folder = File(library, digest.digest().joinToString("") { "%02x".format(it) })
-            if (editions(folder.name).isNotEmpty()) throw Duplicate(folder.name)
+            if (copies.editions(folder.name).isNotEmpty()) throw Duplicate(folder.name)
             check(folder.isDirectory || folder.mkdir())
             check(temp.renameTo(File(folder, name)))
             return null
