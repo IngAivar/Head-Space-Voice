@@ -45,10 +45,12 @@ void main() {
     await tap(left);
     expect(find.text('Aa'), findsNothing);
     await tap(rect.center);
+    expect(find.byKey(const ValueKey('reader-footer')), findsNothing);
     expect(find.byType(AppBar), findsNothing);
     expect(find.byTooltip('Следующая страница'), findsNothing);
     expect(find.byType(PageTurn), findsNothing);
     await tap(rect.center);
+    expect(find.byKey(const ValueKey('reader-footer')), findsOneWidget);
     expect(find.byType(AppBar), findsOneWidget);
     await tester.longPressAt(right);
     await tester.pumpAndSettle();

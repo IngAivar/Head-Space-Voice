@@ -117,7 +117,8 @@ class _ReaderState extends State<Reader> {
                     ),
                   ),
               ],
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+              backgroundColor: _panelColor,
+              shape: const Border(bottom: _panelLine),
               foregroundColor: const Color(0xff492f24),
               leading: BackButton(onPressed: () => Navigator.pop(context)),
               title: Text(
@@ -146,28 +147,47 @@ class _ReaderState extends State<Reader> {
             }
             final data = snapshot.data!;
             final scaler = MediaQuery.textScalerOf(context);
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: LayoutBuilder(
-                  builder: (context, box) {
-                    final size = Size(
-                      box.maxWidth - (data is int ? 0 : 40),
-                      box.maxHeight - (hidden ? 16 : 112),
-                    );
-                    if (size.width < 40 || size.height < 40) {
-                      return const Center(child: Text('Увеличьте окно'));
-                    }
-                    return _Pages(
-                      key: ValueKey((size, scaler, fontSize, hidden)),
-                      owner: this,
-                      data: data,
-                      size: size,
-                      scaler: scaler,
-                    );
-                  },
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (!hidden)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 96,
+                    child: DecoratedBox(
+                      key: ValueKey('reader-footer'),
+                      decoration: BoxDecoration(
+                        color: _panelColor,
+                        border: Border(top: _panelLine),
+                      ),
+                    ),
+                  ),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final size = Size(
+                          box.maxWidth - (data is int ? 0 : 40),
+                          box.maxHeight - (hidden ? 16 : 112),
+                        );
+                        if (size.width < 40 || size.height < 40) {
+                          return const Center(child: Text('Увеличьте окно'));
+                        }
+                        return _Pages(
+                          key: ValueKey((size, scaler, fontSize, hidden)),
+                          owner: this,
+                          data: data,
+                          size: size,
+                          scaler: scaler,
+                        );
+                      },
+                    ),
+                  ),
                 ),
-              ),
+              ],
             );
           },
         ),
@@ -176,6 +196,8 @@ class _ReaderState extends State<Reader> {
   );
 }
 
+const _panelColor = Color(0xfffbefdf);
+const _panelLine = BorderSide(color: Color(0xffcba98c), width: 1);
 const _clay = Color(0xffa64c32);
 const _ink = Color(0xff492f24);
 
