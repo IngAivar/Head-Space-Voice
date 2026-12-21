@@ -4,6 +4,8 @@ import 'book_text.dart';
 
 typedef Place = (int, int);
 
+/// Represents part of a paragraph. Text offsets and pixel heights are stored separately.
+/// (Часть абзаца на странице. Смещения в тексте и высота в пикселях хранятся отдельно.)
 class Fragment {
   final int paragraph, start, end;
   final double top, height, skip;
@@ -17,6 +19,8 @@ class Fragment {
   );
 }
 
+/// Fits complete lines on pages and locates saved text positions.
+/// (Разбивает текст по целым строкам и находит страницу по сохранённой позиции.)
 class Layout {
   final BookText book;
   final Size size;
@@ -75,7 +79,7 @@ class Layout {
       final text = painter(i);
       try {
         final lines = text.computeLineMetrics();
-        if (book.chapters.containsKey(i) && page.isNotEmpty) {
+        if ((book.pdf || book.chapters.containsKey(i)) && page.isNotEmpty) {
           pages.add(page);
           page = [];
           y = 0;
@@ -125,6 +129,8 @@ class Layout {
   }
 }
 
+/// Paints fragments using line breaks calculated by [Layout].
+/// (Рисует фрагменты с исходными переносами строк, рассчитанными в [Layout].)
 class SheetPainter extends CustomPainter {
   final Layout layout;
   final int page;

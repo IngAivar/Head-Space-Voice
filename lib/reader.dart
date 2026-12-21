@@ -5,9 +5,12 @@ import 'package:material_ui/material_ui.dart';
 import 'book_text.dart';
 import 'pagination.dart';
 import 'page_turn.dart';
+import 'pdf_view.dart';
 
 const _books = MethodChannel('books');
 
+/// Opens a library entry by its unique copy ID.
+/// (Открывает запись библиотеки по её идентификатору, отдельному для каждой копии.)
 class Reader extends StatefulWidget {
   final String id;
   final String title;
@@ -16,11 +19,70 @@ class Reader extends StatefulWidget {
   State<Reader> createState() => _ReaderState();
 }
 
+/// Preserves reading position across font, toolbar and PDF mode changes.
+/// (Хранит место чтения при смене шрифта, панелей и режима PDF.)
 class _ReaderState extends State<Reader> {
   late final content = open();
   Place point = (0, 0);
   Place? previous;
   bool hidden = false;
+  bool reflow = false, extracting = false, crop = true;
+  BookText? pdfBook;
+
+  Future<void> switchPdf() async {
+    if (extracting) return;
+    if (pdfBook != null) {
+      setState(() => reflow = !reflow);
+      return;
+    }
+    setState(() => extracting = true);
+    try {
+      final pages = await _books.invokeListMethod<String>('pdfText', {
+        'id': widget.id,
+      });
+      if (!mounted) return;
+      final text = pages!.map(cleanPdfText).toList();
+      if (!text.any(hasReadableText)) {
+        setState(() => extracting = false);
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: const Color(0xfffff8ef),
+            content: const Text(
+              'В PDF нет доступного текста. Возможно, это скан. Откройте оригинал для просмотра страниц.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('К оригиналу'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
+      if (!mounted) return;
+      for (var i = 0; i < text.length; i++) {
+        if (!hasReadableText(text[i])) {
+          text[i] = 'На листе ${i + 1} нет текста. Переключитесь на оригинал.';
+        }
+      }
+      pdfBook = BookText(text, {}, pdf: true);
+      reflow = true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Не удалось извлечь текст. Доступен оригинал PDF.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => extracting = false);
+    }
+  }
+
   int fontSize = 18;
   // Retain one layout per display mode only while this book is open.
   final layouts = <bool, Layout>{};
@@ -69,7 +131,30 @@ class _ReaderState extends State<Reader> {
           ? null
           : AppBar(
               actions: [
-                if (snapshot.data is BookText)
+                if (snapshot.data is int && !reflow)
+                  IconButton(
+                    tooltip: crop
+                        ? 'Показать весь лист'
+                        : 'Обрезать пустые поля',
+                    icon: Icon(crop ? Icons.fit_screen_outlined : Icons.crop),
+                    onPressed: () => setState(() => crop = !crop),
+                  ),
+                if (snapshot.data is int)
+                  IconButton(
+                    tooltip: reflow ? 'Оригинал PDF' : 'Режим чтения',
+                    onPressed: extracting ? null : switchPdf,
+                    icon: extracting
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            reflow
+                                ? Icons.picture_as_pdf_outlined
+                                : Icons.menu_book_outlined,
+                          ),
+                  ),
+                if (snapshot.data is BookText || reflow)
                   PopupMenuButton<int>(
                     tooltip: 'Размер текста',
                     color: const Color(0xfffff8ef),
@@ -145,7 +230,7 @@ class _ReaderState extends State<Reader> {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            final data = snapshot.data!;
+            final data = reflow ? pdfBook! : snapshot.data!;
             final scaler = MediaQuery.textScalerOf(context);
             return Stack(
               fit: StackFit.expand,
@@ -177,7 +262,14 @@ class _ReaderState extends State<Reader> {
                           return const Center(child: Text('Увеличьте окно'));
                         }
                         return _Pages(
-                          key: ValueKey((size, scaler, fontSize, hidden)),
+                          key: ValueKey((
+                            size,
+                            scaler,
+                            fontSize,
+                            hidden,
+                            reflow,
+                            crop,
+                          )),
                           owner: this,
                           data: data,
                           size: size,
@@ -201,6 +293,8 @@ const _panelLine = BorderSide(color: Color(0xffcba98c), width: 1);
 const _clay = Color(0xffa64c32);
 const _ink = Color(0xff492f24);
 
+/// Pairs book data with the available reading area.
+/// (Связывает данные книги с доступным размером области чтения.)
 class _Pages extends StatefulWidget {
   final _ReaderState owner;
   final Object data;
@@ -217,6 +311,8 @@ class _Pages extends StatefulWidget {
   State<_Pages> createState() => _PagesState();
 }
 
+/// Handles navigation, return after a jump and position saving.
+/// (Управляет навигацией, возвратом после скачка и сохранением позиции в книге.)
 class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
   late final turn = AnimationController(
     vsync: this,
@@ -229,6 +325,7 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
   PageController? controller;
   int? preview;
   bool failed = false;
+  bool zoomed = false;
   final chapters = <(int, String)>[];
 
   @override
@@ -307,7 +404,10 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
     if (jump) widget.owner.previous = widget.owner.point;
     final target = undo ? widget.owner.previous! : at(index);
     if (undo) widget.owner.previous = null;
-    setState(() => current = index);
+    setState(() {
+      current = index;
+      zoomed = false;
+    });
     widget.owner.remember(target);
     controller!.jumpToPage(index);
   }
@@ -323,9 +423,22 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
         () => _books.invokeMethod<Uint8List>('page', {
           'id': widget.owner.widget.id,
           'page': index,
+          'crop': widget.owner.crop,
         }),
       );
-      return _Page(image: image, index: index);
+      return _Page(
+        image: image,
+        index: index,
+        render: () => _books.invokeMethod<Uint8List>('page', {
+          'id': widget.owner.widget.id,
+          'page': index,
+          'crop': widget.owner.crop,
+          'detailed': true,
+        }),
+        onZoom: (active) {
+          if (mounted && index == current) setState(() => zoomed = active);
+        },
+      );
     }
     return Center(
       child: Semantics(
@@ -421,10 +534,16 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
                     onTapDown: (_) => stopTurn(),
                     child: PageView.builder(
                       controller: controller,
+                      physics: zoomed
+                          ? const NeverScrollableScrollPhysics()
+                          : null,
                       itemCount: count,
                       onPageChanged: (index) {
                         if (index != current) {
-                          setState(() => current = index);
+                          setState(() {
+                            current = index;
+                            zoomed = false;
+                          });
                           widget.owner.remember(at(index));
                         }
                       },
@@ -623,6 +742,8 @@ String previewTitle(List<(int, String)> chapters, int page) {
   return 'Страница ${page + 1}';
 }
 
+/// Draws the progress bar, chapter marks and thumb.
+/// (Рисует шкалу чтения с отметками глав и положением ползунка.)
 class _Track extends CustomPainter {
   final int page, last;
   final List<(int, String)> chapters;
@@ -656,10 +777,19 @@ class _Track extends CustomPainter {
       old.page != page || old.last != last || old.chapters != chapters;
 }
 
+/// Displays an asynchronously rendered Android PDF page or an error.
+/// (Показывает лист PDF после асинхронного рендера Android или сообщение об ошибке.)
 class _Page extends StatelessWidget {
   final Future<Uint8List?> image;
   final int index;
-  const _Page({required this.image, required this.index});
+  final Future<Uint8List?> Function() render;
+  final ValueChanged<bool> onZoom;
+  const _Page({
+    required this.image,
+    required this.index,
+    required this.render,
+    required this.onZoom,
+  });
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
@@ -667,7 +797,7 @@ class _Page extends StatelessWidget {
       future: image,
       builder: (context, snapshot) {
         if (snapshot.hasData) {
-          return Image.memory(snapshot.data!, fit: BoxFit.contain);
+          return PdfView(image: snapshot.data!, render: render, onZoom: onZoom);
         }
         return AspectRatio(
           aspectRatio: 0.71,

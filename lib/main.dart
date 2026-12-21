@@ -18,12 +18,16 @@ void main() => runApp(
   ),
 );
 
+/// Shows the library and imports books through the Android picker.
+/// (Экран библиотеки с импортом книг через системный диалог Android.)
 class Library extends StatefulWidget {
   const Library({super.key});
   @override
   State<Library> createState() => _LibraryState();
 }
 
+/// Refreshes local entries and asks before copying or deleting a book.
+/// (Обновляет список локальных записей и запрашивает подтверждение копирования и удаления.)
 class _LibraryState extends State<Library> {
   static const channel = MethodChannel('books');
   List<String> books = [];

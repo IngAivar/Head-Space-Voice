@@ -2,6 +2,10 @@ package ru.headspace.headspace_voice
 
 import java.io.File
 
+/**
+ * Finds editions by content hash and creates a separate copy with an available name.
+ * (Находит издания по хешу содержимого и создаёт независимую копию со свободным именем.)
+ */
 internal class BookCopies(private val library: File) {
     fun editions(hash: String) = checkNotNull(library.listFiles()).filter {
         it.isDirectory && it.name.substringBefore('-') == hash && it.listFiles()?.size == 1

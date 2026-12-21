@@ -11,6 +11,10 @@ import java.io.File
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
+/**
+ * Connects Flutter to the Android picker, book storage and PDF processing.
+ * (Связывает Flutter с выбором файлов, хранилищем книг и обработкой PDF в Android.)
+ */
 class MainActivity : FlutterActivity() {
     private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
 
@@ -55,15 +59,18 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     result.error("position", "Не удалось получить позицию", null)
                 }
-                "open", "page" -> {
+                "open", "page", "pdfText" -> {
                     val id = call.argument<String>("id")
                     val page = call.argument<Int>("page")
+                    val crop = call.argument<Boolean>("crop") == true
+                    val detailed = call.argument<Boolean>("detailed") == true
                     reader.execute {
                         try {
                             require(id != null && id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
                             val file = checkNotNull(File(library, id).listFiles()).single()
                             val value = if (file.extension.equals("pdf", true)) {
-                                pdfPage(file, page)
+                                if (call.method == "pdfText") pdfText(applicationContext, file)
+                                else pdfPage(file, page, crop, detailed)
                             } else file.absolutePath
                             runOnUiThread { result.success(value) }
                         } catch (_: Exception) {
@@ -131,6 +138,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Passes the matching book ID to Flutter for copy confirmation.
+     * (Передаёт идентификатор совпавшей книги для подтверждения копирования во Flutter.)
+     */
     private class Duplicate(val hash: String) : Exception()
 
     private fun importBook(uri: Uri): String? {

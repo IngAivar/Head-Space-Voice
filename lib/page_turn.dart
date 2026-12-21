@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+/// Draws the outgoing sheet over the next page on an edge tap.
+/// (Показывает уходящий лист поверх новой страницы при касании края.)
 class PageTurn extends StatelessWidget {
   final Animation<double> animation;
   final bool forward;
@@ -41,6 +43,8 @@ Path _edge(Size size, double t) {
     );
 }
 
+/// Clips the outgoing page along the fold.
+/// (Ограничивает видимую часть старой страницы по линии сгиба.)
 class _PaperClip extends CustomClipper<Path> {
   final double t;
   final bool forward;
@@ -64,6 +68,8 @@ class _PaperClip extends CustomClipper<Path> {
   bool shouldReclip(_PaperClip old) => old.t != t || old.forward != forward;
 }
 
+/// Paints shadows and highlights along the clipping curve.
+/// (Рисует тень и блик вдоль той же кривой, по которой обрезан лист.)
 class _Fold extends CustomPainter {
   final double t;
   final bool forward;

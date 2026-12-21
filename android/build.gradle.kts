@@ -2,6 +2,12 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        maven("https://maven-central.storage-download.googleapis.com/maven2") {
+            content {
+                includeGroup("com.tom-roush")
+                includeGroup("org.bouncycastle")
+            }
+        }
     }
 }
 

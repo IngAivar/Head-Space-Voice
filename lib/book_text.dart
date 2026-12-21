@@ -6,10 +6,13 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
+/// Stores text and chapters. Each PDF entry represents one source page.
+/// (Текст книги и указатель глав. Для PDF каждый элемент списка соответствует одному исходному листу.)
 class BookText {
   final List<String> paragraphs;
   final Map<int, String> chapters;
-  BookText(this.paragraphs, this.chapters);
+  final bool pdf;
+  BookText(this.paragraphs, this.chapters, {this.pdf = false});
 }
 
 List<String> readBook(String path) => parseBook(path).paragraphs;
