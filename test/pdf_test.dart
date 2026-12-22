@@ -64,14 +64,48 @@ void main() {
     scan = false;
     await start(tester);
     expect(find.text('Стр. 5 из 10'), findsOneWidget);
-    expect(find.text('Aa'), findsNothing);
+    final aa = tester.getCenter(find.text('Aa'));
+    final mode = tester.getCenter(find.byTooltip('Вид документа'));
+    expect(mode.dx, lessThan(aa.dx));
+    expect(tester.widget<Text>(find.text('Aa')).style!.color, Colors.grey);
+    await tester.tap(find.text('Aa'));
+    await tester.pumpAndSettle();
+    expect(find.text('Размер шрифта сейчас недоступен'), findsOneWidget);
+    expect(
+      find.text(
+        'В оригинале PDF размер шрифта изменить нельзя. Переключитесь в режим чтения, чтобы настроить шрифт.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Понятно'));
+    await tester.pumpAndSettle();
     Future<void> press(String label) async {
       await tester.tap(find.byTooltip(label));
       await tester.pumpAndSettle();
     }
 
-    await press('Режим чтения');
-    expect(find.text('Aa'), findsOneWidget);
+    Future<void> choose(String from, String to) async {
+      await press('Вид документа');
+      final options = tester.widgetList<CheckedPopupMenuItem<String>>(
+        find.byType(CheckedPopupMenuItem<String>),
+      );
+      expect(options.length, 3);
+      expect(options.singleWhere((o) => o.checked).value, from);
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, to));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(find.text('Aa')), aa);
+      expect(tester.getCenter(find.byTooltip('Вид документа')), mode);
+    }
+
+    await choose('PDF без полей', 'PDF с полями');
+    await tester.tap(find.text('Aa'));
+    await tester.pumpAndSettle();
+    expect(find.text('Размер шрифта сейчас недоступен'), findsOneWidget);
+    await tester.tap(find.text('Понятно'));
+    await tester.pumpAndSettle();
+    await choose('PDF с полями', 'Текст книги');
+    expect(tester.getCenter(find.text('Aa')), aa);
+    expect(tester.getCenter(find.byTooltip('Вид документа')), mode);
     await press('Следующая страница');
     final anchor = saved;
     expect(anchor, startsWith('4:'));
@@ -80,9 +114,9 @@ void main() {
     await tester.tap(find.text('14'));
     await tester.pumpAndSettle();
     final location = tester.widget<Text>(find.textContaining('Стр.')).data!;
-    await press('Оригинал PDF');
+    await choose('Текст книги', 'PDF без полей');
     expect(find.text('Стр. 5 из 10'), findsOneWidget);
-    await press('Режим чтения');
+    await choose('PDF без полей', 'Текст книги');
     expect(find.text(location), findsOneWidget);
     expect(saved, anchor);
   });
@@ -90,11 +124,19 @@ void main() {
   testWidgets('Scan keeps the original open', (tester) async {
     scan = true;
     await start(tester);
-    await tester.tap(find.byTooltip('Режим чтения'));
+    await tester.tap(find.byTooltip('Вид документа'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Текст книги'),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('К оригиналу'));
     await tester.pumpAndSettle();
     expect(find.text('Стр. 5 из 10'), findsOneWidget);
+    await tester.tap(find.text('Aa'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('нет доступного текста'), findsOneWidget);
+    expect(find.textContaining('Переключитесь в режим чтения'), findsNothing);
     expect(saved, '4:0');
   });
 

@@ -28,11 +28,44 @@ class _ReaderState extends State<Reader> {
   bool hidden = false;
   bool reflow = false, extracting = false, crop = true;
   BookText? pdfBook;
+  bool scan = false;
 
-  Future<void> switchPdf() async {
-    if (extracting) return;
+  Future<void> explainPdfFont() => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xfffff8ef),
+      scrollable: true,
+      title: const Text('Размер шрифта сейчас недоступен'),
+      content: Text(
+        scan
+            ? 'В этом PDF нет доступного текста. Изменить размер шрифта нельзя. Увеличьте лист двумя пальцами.'
+            : 'В оригинале PDF размер шрифта изменить нельзя. Переключитесь в режим чтения, чтобы настроить шрифт.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Понятно'),
+        ),
+      ],
+    ),
+  );
+
+  static const fullPdf = 'PDF с полями';
+  static const croppedPdf = 'PDF без полей';
+  static const bookView = 'Текст книги';
+  String get currentView => reflow ? bookView : (crop ? croppedPdf : fullPdf);
+
+  Future<void> selectPdfView(String view) async {
+    if (extracting || view == currentView) return;
+    if (view != bookView) {
+      setState(() {
+        crop = view == croppedPdf;
+        reflow = false;
+      });
+      return;
+    }
     if (pdfBook != null) {
-      setState(() => reflow = !reflow);
+      setState(() => reflow = true);
       return;
     }
     setState(() => extracting = true);
@@ -42,7 +75,8 @@ class _ReaderState extends State<Reader> {
       });
       if (!mounted) return;
       final text = pages!.map(cleanPdfText).toList();
-      if (!text.any(hasReadableText)) {
+      scan = !text.any(hasReadableText);
+      if (scan) {
         setState(() => extracting = false);
         await showDialog<void>(
           context: context,
@@ -131,28 +165,47 @@ class _ReaderState extends State<Reader> {
           ? null
           : AppBar(
               actions: [
-                if (snapshot.data is int && !reflow)
-                  IconButton(
-                    tooltip: crop
-                        ? 'Показать весь лист'
-                        : 'Обрезать пустые поля',
-                    icon: Icon(crop ? Icons.fit_screen_outlined : Icons.crop),
-                    onPressed: () => setState(() => crop = !crop),
-                  ),
                 if (snapshot.data is int)
-                  IconButton(
-                    tooltip: reflow ? 'Оригинал PDF' : 'Режим чтения',
-                    onPressed: extracting ? null : switchPdf,
+                  PopupMenuButton<String>(
+                    tooltip: 'Вид документа',
+                    position: PopupMenuPosition.under,
+                    color: const Color(0xfffff8ef),
+                    enabled: !extracting,
                     icon: extracting
                         ? const SizedBox.square(
                             dimension: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : Icon(
-                            reflow
-                                ? Icons.picture_as_pdf_outlined
-                                : Icons.menu_book_outlined,
+                        : const Icon(Icons.fit_screen_outlined),
+                    onSelected: selectPdfView,
+                    itemBuilder: (_) => [
+                      for (final view in [fullPdf, croppedPdf, bookView])
+                        CheckedPopupMenuItem<String>(
+                          value: view,
+                          checked: view == currentView,
+                          child: Text(view),
+                        ),
+                    ],
+                  ),
+                if (snapshot.data is int && !reflow)
+                  Tooltip(
+                    message: 'Размер текста недоступен',
+                    child: InkWell(
+                      onTap: explainPdfFont,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 18),
+                        child: Center(
+                          child: Text(
+                            'Aa',
+                            style: TextStyle(
+                              fontSize: 21,
+                              fontFamily: 'serif',
+                              color: Colors.grey,
+                            ),
                           ),
+                        ),
+                      ),
+                    ),
                   ),
                 if (snapshot.data is BookText || reflow)
                   PopupMenuButton<int>(
