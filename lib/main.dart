@@ -37,7 +37,45 @@ class _LibraryState extends State<Library> {
   @override
   void initState() {
     super.initState();
-    load();
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'incoming') await openIncoming();
+    });
+    load().then((_) => openIncoming());
+  }
+
+  @override
+  void dispose() {
+    channel.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  Future<void> openIncoming() async {
+    if (!mounted) return;
+    try {
+      final id = await channel.invokeMethod<String>('incoming');
+      if (id == null || !mounted) return;
+      await load();
+      if (!mounted) return;
+      final entry = books.firstWhere((book) => book.startsWith('$id/'));
+      final title = entry.substring(id.length + 1, entry.lastIndexOf('.'));
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(
+          builder: (_) => Reader(id: id, title: title),
+        ),
+        (route) => route.isFirst,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is PlatformException && error.message != null
+                ? error.message!
+                : 'Не удалось открыть книгу',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> load({bool add = false, String? deleteId}) async {
@@ -143,7 +181,7 @@ class _LibraryState extends State<Library> {
                               ),
                               const SizedBox(height: 8),
                               const Text(
-                                'EPUB  ·  FB2  ·  PDF',
+                                'EPUB · FB2 · PDF · DOC · TXT',
                                 style: TextStyle(color: Color(0xff876c59)),
                               ),
                             ],

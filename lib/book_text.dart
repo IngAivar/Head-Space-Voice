@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'document_text.dart';
+
 import 'package:archive/archive.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
@@ -28,7 +30,16 @@ BookText parseBook(String path) {
     if (clean.isNotEmpty) paragraphs.add(clean);
   }
 
-  if (path.toLowerCase().endsWith('.fb2')) {
+  final extension = path.split('.').last.toLowerCase();
+  if (extension == 'txt' || extension == 'doc') {
+    if (file.lengthSync() > limit) throw const FormatException();
+    final bytes = file.readAsBytesSync();
+    final text = extension == 'txt' ? decodePlain(bytes) : decodeWord(bytes);
+    for (final line in const LineSplitter().convert(text)) {
+      add(line);
+      if (paragraphs.length > 200000) throw const FormatException();
+    }
+  } else if (extension == 'fb2') {
     if (file.lengthSync() > limit) throw const FormatException();
     final doc = XmlDocument.parse(file.readAsStringSync());
     if (doc.rootElement.name.local != 'FictionBook') {

@@ -66,6 +66,7 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('books'),
       (call) async {
+        if (call.method == 'incoming') return null;
         if (call.method == 'list') return ['id/Тест.pdf'];
         throw PlatformException(code: 'open');
       },

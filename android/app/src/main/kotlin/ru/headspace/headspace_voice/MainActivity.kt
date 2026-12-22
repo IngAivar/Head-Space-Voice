@@ -28,10 +28,48 @@ class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
 
+    private var incoming: Intent? = null
+    private var booksChannel: MethodChannel? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action != Intent.ACTION_VIEW) return
+        incoming = intent
+        booksChannel?.invokeMethod("incoming", null)
+    }
+
+    private fun openIncoming(result: MethodChannel.Result) {
+        val request = incoming ?: return result.success(null)
+        incoming = null
+        val uri = request.data
+        if (uri?.scheme != "content" || uri.authority.isNullOrBlank()) {
+            return result.error("uri", "Нет доступа к файлу. Выберите книгу из библиотеки.", null)
+        }
+        reader.execute {
+            try {
+                var id: String? = null
+                val error = importBook(uri) { id = it }
+                runOnUiThread {
+                    if (error == null) result.success(id) else result.error("import", error, null)
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    result.error("read", "Не удалось открыть книгу. Проверьте файл и доступ к нему.", null)
+                }
+            }
+        }
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        MethodChannel(engine.dartExecutor.binaryMessenger, "books").setMethodCallHandler { call, result ->
+        incoming = intent.takeIf {
+            it.action == Intent.ACTION_VIEW && it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+        }
+        if (incoming != null) setIntent(Intent(Intent.ACTION_MAIN))
+        booksChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "books")
+        booksChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "incoming" -> openIncoming(result)
                 "list" -> try {
                     result.success(checkNotNull(library.listFiles()).filter { it.isDirectory }
                         .sortedByDescending { it.lastModified() }
@@ -144,13 +182,20 @@ class MainActivity : FlutterActivity() {
      */
     private class Duplicate(val hash: String) : Exception()
 
-    private fun importBook(uri: Uri): String? {
+    private fun importBook(uri: Uri, external: ((String) -> Unit)? = null): String? {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: ""
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
         if ('/' in name || name.substringBeforeLast('.').isBlank() ||
-            name.substringAfterLast('.', "").lowercase() !in setOf("epub","fb2","pdf"))
-            return "Выберите книгу EPUB, FB2 или PDF"
+            name.substringAfterLast('.', "").lowercase() !in setOf("epub", "fb2", "pdf", "doc", "txt"))
+            return "Выберите EPUB, FB2, PDF, DOC или TXT"
 
+        val extension = name.substringAfterLast('.').lowercase()
+        val limit = when (extension) {
+            "doc", "txt", "fb2" -> 32L shl 20
+            "epub" -> 128L shl 20
+            else -> if (external != null) 512L shl 20 else Long.MAX_VALUE
+        }
         val temp = File.createTempFile("book", ".tmp", library)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -160,16 +205,39 @@ class MainActivity : FlutterActivity() {
                     while (true) {
                         val count = input.read(buffer)
                         if (count < 0) break
+                        if (output.channel.position() + count > limit) return "Файл слишком большой"
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                     }
                 }
             }
             if (temp.length() == 0L) return "Файл пуст"
+            if (external != null || extension == "doc" || extension == "txt") {
+                val header = temp.inputStream().use { input ->
+                    val bytes = ByteArray(8192)
+                    String(bytes, 0, input.read(bytes), Charsets.UTF_8)
+                }
+                val valid = when (extension) {
+                    "doc" -> temp.inputStream().use { java.io.DataInputStream(it).readLong() == 0xD0CF11E0A1B11AE1UL.toLong() }
+                    "txt" -> !header.contains('\u0000') && !header.startsWith("%PDF-")
+                    "pdf" -> header.take(1024).contains("%PDF-")
+                    "fb2" -> Regex("""<(\w+:)?FictionBook[\s>]""").containsMatchIn(header)
+                    else -> java.util.zip.ZipFile(temp).use { it.getEntry("META-INF/container.xml") != null }
+                }
+                if (!valid) return "Файл повреждён или не соответствует формату книги"
+            }
             val folder = File(library, digest.digest().joinToString("") { "%02x".format(it) })
-            if (copies.editions(folder.name).isNotEmpty()) throw Duplicate(folder.name)
-            check(folder.isDirectory || folder.mkdir())
-            check(temp.renameTo(File(folder, name)))
+            synchronized(copies) {
+                val existing = copies.editions(folder.name).firstOrNull()
+                if (existing != null) {
+                    if (external == null) throw Duplicate(folder.name)
+                    external(existing.name)
+                    return null
+                }
+                check(folder.isDirectory || folder.mkdir())
+                check(temp.renameTo(File(folder, name)))
+                external?.invoke(folder.name)
+            }
             return null
         } finally {
             temp.delete()
