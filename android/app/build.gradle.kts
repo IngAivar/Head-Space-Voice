@@ -80,3 +80,38 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Compile the offline decoders for every ABI in the universal APK.
+val rustRoot = rootProject.file("../native")
+val cargoOut = rootProject.file("../build/native")
+val nativeOut = layout.buildDirectory.dir("generated/hsvJni")
+val host = System.getProperty("os.name").lowercase()
+val toolchain = when {
+    host.contains("windows") -> "windows-x86_64"
+    host.contains("mac") -> "darwin-x86_64"
+    else -> "linux-x86_64"
+}
+val ndkBin = android.sdkDirectory.resolve("ndk/"+android.ndkVersion+"/toolchains/llvm/prebuilt/$toolchain/bin")
+android.sourceSets.getByName("main").jniLibs.srcDir(nativeOut.get().asFile)
+val decoders = tasks.register<Sync>("pageDecoders") {
+    into(nativeOut)
+}
+for ((abi, target) in mapOf("arm64-v8a" to "aarch64-linux-android",
+    "armeabi-v7a" to "armv7-linux-androideabi", "x86_64" to "x86_64-linux-android")) {
+    val lib = cargoOut.resolve("$target/release/libhsv_pages.so")
+    val compile = tasks.register<Exec>("cargo_$abi") {
+        workingDir(rustRoot)
+        inputs.files(rustRoot.resolve("Cargo.lock"), rustRoot.resolve("Cargo.toml"), rustRoot.resolve("src"))
+        outputs.file(lib)
+        val clang = target.replace("armv7-", "armv7a-") + "24-clang" + if (host.contains("windows")) ".cmd" else ""
+        environment("CARGO_TARGET_" + target.uppercase().replace('-', '_') + "_LINKER", ndkBin.resolve(clang).absolutePath)
+        environment("CARGO_TARGET_DIR", cargoOut.absolutePath)
+        environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
+        commandLine("cargo", "build", "--release", "--locked", "--target", target)
+    }
+    decoders.configure {
+        dependsOn(compile)
+        from(lib) { into(abi) }
+    }
+}
+tasks.named("preBuild") { dependsOn(decoders) }

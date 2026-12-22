@@ -1,0 +1,16 @@
+[package]
+name = "hsv_pages"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+djvu-rs = "=1.0.0-rc.3"
+rar-reader = "=0.1.0"
+jni = "0.21.1"
+
+[profile.release]
+strip = true

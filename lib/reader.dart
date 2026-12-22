@@ -26,6 +26,7 @@ class _ReaderState extends State<Reader> {
   Place point = (0, 0);
   Place? previous;
   bool hidden = false;
+  bool imageBook = false;
   bool reflow = false, extracting = false, crop = true;
   BookText? pdfBook;
   bool scan = false;
@@ -144,6 +145,10 @@ class _ReaderState extends State<Reader> {
     if (parts != null && parts.length == 2) {
       point = (int.tryParse(parts.first) ?? 0, int.tryParse(parts.last) ?? 0);
     }
+    if (result is Map && result['pages'] is int) {
+      imageBook = true;
+      return result['pages'] as int;
+    }
     if (result is int) return result;
     fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
     if (result is Map) {
@@ -168,7 +173,7 @@ class _ReaderState extends State<Reader> {
           ? null
           : AppBar(
               actions: [
-                if (snapshot.data is int)
+                if (!imageBook && snapshot.data is int)
                   PopupMenuButton<String>(
                     tooltip: 'Вид документа',
                     position: PopupMenuPosition.under,
@@ -190,7 +195,7 @@ class _ReaderState extends State<Reader> {
                         ),
                     ],
                   ),
-                if (snapshot.data is int && !reflow)
+                if (!imageBook && snapshot.data is int && !reflow)
                   Tooltip(
                     message: 'Размер текста недоступен',
                     child: InkWell(
@@ -273,11 +278,15 @@ class _ReaderState extends State<Reader> {
         child: Builder(
           builder: (context) {
             if (snapshot.hasError) {
-              return const Center(
+              final error = snapshot.error;
+              return Center(
                 child: Padding(
-                  padding: EdgeInsets.all(28),
+                  padding: const EdgeInsets.all(28),
                   child: Text(
-                    'Не удалось открыть книгу. Возможно, файл повреждён, защищён или слишком велик.',
+                    error is FormatException &&
+                            error.message.startsWith('Сжатие книги')
+                        ? error.message
+                        : 'Не удалось открыть книгу. Возможно, файл повреждён, защищён или слишком велик.',
                     textAlign: TextAlign.center,
                   ),
                 ),

@@ -95,7 +95,9 @@ BookText parseBook(String path) {
   }
 
   final extension = path.split('.').last.toLowerCase();
-  if (const {'html', 'htm', 'mhtml', 'mht'}.contains(extension)) {
+  if (extension == 'mobi' || extension == 'azw3') {
+    markup(kindleMarkup(file.readAsBytesSync()), '', {});
+  } else if (const {'html', 'htm', 'mhtml', 'mht'}.contains(extension)) {
     if (file.lengthSync() > limit) throw const FormatException();
     final bytes = file.readAsBytesSync();
     markup(

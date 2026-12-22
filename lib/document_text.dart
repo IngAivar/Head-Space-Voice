@@ -273,3 +273,92 @@ String rtfText(Uint8List bytes) {
   if (groups.isNotEmpty) throw const FormatException();
   return out.toString();
 }
+
+// Palm database records, uncompressed or PalmDOC. Never process encrypted text.
+String kindleMarkup(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  int u16(int at) => data.getUint16(at);
+  int u32(int at) => data.getUint32(at);
+  final count = u16(76);
+  int offset(int n) => n == count ? bytes.length : u32(78 + n * 8);
+  _check(
+    count > 1 &&
+        offset(0) >= 78 + 8 * count &&
+        u32(60) == 0x424f4f4b &&
+        u32(64) == 0x4d4f4249,
+  );
+  final head = offset(0);
+  _check(offset(1) >= head + 40 && u32(head + 16) == 0x4d4f4249);
+  if (u16(head + 12) != 0) throw const FormatException('Книга защищена DRM.');
+  final compression = u16(head);
+  if (compression != 1 && compression != 2) {
+    throw const FormatException('Сжатие книги не поддерживается.');
+  }
+  final records = u16(head + 8);
+  final length = u32(head + 4);
+  final encoding = u32(head + 28);
+  final flags = u32(head + 20) >= 228 ? u16(head + 242) : 0;
+  _check(records < count && length > 0 && length <= 16 * 1024 * 1024);
+  final output = Uint8List(length);
+  var pos = 0;
+  void put(int b) {
+    _check(pos < length);
+    output[pos++] = b;
+  }
+
+  for (int n = 1; n <= records; n++) {
+    var i = offset(n);
+    var end = offset(n + 1);
+    _check(i >= offset(1) && end <= bytes.length && end > i);
+    for (var extra = flags >> 1; extra != 0; extra >>= 1) {
+      if (extra.isEven) continue;
+      var size = 0;
+      for (int k = 0; k < 4; k++) {
+        final b = bytes[end - 1 - k];
+        size |= (b & 127) << (k * 7);
+        if (b >= 128) break;
+      }
+      end -= size;
+    }
+    if (flags.isOdd) end -= (bytes[end - 1] & 3) + 1;
+    _check(end >= i);
+    final base = pos;
+    while (i < end) {
+      final b = bytes[i++];
+      if (compression == 1 || b == 0 || b >= 9 && b <= 127) {
+        put(b);
+      } else if (b <= 8) {
+        _check(i + b <= end);
+        for (int k = 0; k < b; k++) {
+          put(bytes[i++]);
+        }
+      } else if (b >= 192) {
+        put(32);
+        put(b ^ 128);
+      } else {
+        _check(i < end);
+        final pair = (b << 8) | bytes[i++];
+        final distance = (pair >> 3) & 2047;
+        _check(distance > 0 && distance <= pos - base);
+        for (int k = 0; k < 3 + (pair & 7); k++) {
+          put(output[pos - distance]);
+        }
+      }
+    }
+  }
+  _check(pos == length);
+  var end = length;
+  if (u32(head + 36) >= 8) {
+    for (int n = records + 1; n < count; n++) {
+      final i = offset(n);
+      if (i + 20 <= bytes.length && u32(i) == 0x46445354) {
+        end = u32(i + 16);
+        _check(end <= length);
+        break;
+      }
+    }
+  }
+  return encoding == 1252
+      ? latin1.decode(output.sublist(0, end))
+      : utf8.decode(output.sublist(0, end));
+}

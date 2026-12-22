@@ -43,7 +43,7 @@ void main() {
     }
 
     await tap(left);
-    expect(find.text('Aa'), findsNothing);
+    expect(find.text('Aa'), findsOneWidget);
     await tap(rect.center);
     expect(find.byKey(const ValueKey('reader-footer')), findsNothing);
     expect(find.byType(AppBar), findsNothing);

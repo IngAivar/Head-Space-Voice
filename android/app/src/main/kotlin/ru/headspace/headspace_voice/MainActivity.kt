@@ -106,7 +106,9 @@ class MainActivity : FlutterActivity() {
                         try {
                             require(id != null && id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
                             val file = checkNotNull(File(library, id).listFiles()).single()
-                            val value = if (file.extension.equals("pdf", true)) {
+                            val value = if (file.extension.lowercase() in imageFormats) {
+                                imagePage(file, page, detailed)
+                            } else if (file.extension.equals("pdf", true)) {
                                 if (call.method == "pdfText") pdfText(applicationContext, file)
                                 else pdfPage(file, page, crop, detailed)
                             } else if (file.extension.equals("docx", true)) {
@@ -201,14 +203,16 @@ class MainActivity : FlutterActivity() {
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
             ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
         if ('/' in name || name.substringBeforeLast('.').isBlank() ||
-            name.substringAfterLast('.', "").lowercase() !in setOf("docx", "rtf", "html", "htm", "mhtml", "mht", "epub", "fb2", "pdf", "doc", "txt"))
+            name.substringAfterLast('.', "").lowercase() !in setOf("azw3", "mobi", "cbz", "cbr", "djvu", "djv", "docx", "rtf", "html", "htm", "mhtml", "mht", "epub", "fb2", "pdf", "doc", "txt"))
             return "Формат файла не поддерживается"
 
         val extension = name.substringAfterLast('.').lowercase()
         val limit = when (extension) {
             "html", "htm", "rtf" -> 8L shl 20
             "docx", "mht", "mhtml", "doc", "txt", "fb2" -> 32L shl 20
-            "epub" -> 128L shl 20
+            "djvu", "djv" -> 96L shl 20
+            "cbz", "cbr" -> 256L shl 20
+            "mobi", "azw3", "epub" -> 128L shl 20
             else -> if (external != null) 512L shl 20 else Long.MAX_VALUE
         }
         val temp = File.createTempFile("book", ".tmp", library)
@@ -233,6 +237,20 @@ class MainActivity : FlutterActivity() {
                     String(bytes, 0, input.read(bytes), Charsets.UTF_8)
                 }
                 val valid = when (extension) {
+                    "azw3", "mobi" -> temp.inputStream().use {
+                        val input = java.io.DataInputStream(it)
+                        input.skipBytes(60)
+                        if (input.readLong() != 0x424f4f4b4d4f4249L) return@use false
+                        input.skipBytes(10)
+                        val first = input.readInt()
+                        if (first !in 86..(temp.length().toInt() - 40)) return@use false
+                        it.channel.position(first + 12L)
+                        if (input.readUnsignedShort() != 0) return "Книги с защитой DRM не поддерживаются"
+                        true
+                    }
+                    "cbz" -> header.startsWith("PK")
+                    "cbr" -> header.startsWith("Rar!\u001a\u0007")
+                    "djvu", "djv" -> header.startsWith("AT&TFORM")
                     "docx" -> java.util.zip.ZipFile(temp).use {
                         it.size() <= 4096 && it.getEntry("word/document.xml") != null
                     }
