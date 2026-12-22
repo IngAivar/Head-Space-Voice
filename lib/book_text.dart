@@ -30,8 +30,86 @@ BookText parseBook(String path) {
     if (clean.isNotEmpty) paragraphs.add(clean);
   }
 
+  void markup(String source, String name, Map<String, String> labels) {
+    final body = html.parse(source).body!;
+    for (final node in body.querySelectorAll(
+      'script,style,template,iframe,object,embed,noscript',
+    )) {
+      node.remove();
+    }
+    final start = paragraphs.length;
+    final buffer = StringBuffer();
+    void flush() {
+      add(buffer.toString());
+      buffer.clear();
+    }
+
+    void visit(dom.Node node) {
+      if (node is dom.Text) {
+        buffer.write(node.data);
+        return;
+      }
+      if (node is! dom.Element) return;
+      final heading = const {
+        'h1',
+        'h2',
+        'h3',
+        'h4',
+        'h5',
+        'h6',
+      }.contains(node.localName);
+      final block =
+          heading ||
+          const {
+            'p',
+            'div',
+            'section',
+            'article',
+            'li',
+            'pre',
+            'blockquote',
+            'td',
+            'br',
+            'hr',
+          }.contains(node.localName);
+      if (block) flush();
+      final target = labels['$name#${node.id}'];
+      if (target != null) chapters[paragraphs.length] = target;
+      if (heading && node.text.trim().isNotEmpty) {
+        chapters.putIfAbsent(
+          paragraphs.length,
+          () => node.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
+        );
+      }
+      for (final child in node.nodes) {
+        visit(child);
+      }
+      if (block) flush();
+    }
+
+    visit(body);
+    flush();
+    if (paragraphs.length > start && labels.containsKey(name)) {
+      chapters[start] = labels[name]!;
+    }
+  }
+
   final extension = path.split('.').last.toLowerCase();
-  if (extension == 'txt' || extension == 'doc') {
+  if (const {'html', 'htm', 'mhtml', 'mht'}.contains(extension)) {
+    if (file.lengthSync() > limit) throw const FormatException();
+    final bytes = file.readAsBytesSync();
+    markup(
+      extension.startsWith('m') ? webArchive(bytes) : decodePlain(bytes),
+      '',
+      {},
+    );
+  } else if (extension == 'rtf') {
+    for (final line in const LineSplitter().convert(
+      rtfText(file.readAsBytesSync()),
+    )) {
+      add(line);
+    }
+  } else if (extension == 'txt' || extension == 'doc') {
     if (file.lengthSync() > limit) throw const FormatException();
     final bytes = file.readAsBytesSync();
     final text = extension == 'txt' ? decodePlain(bytes) : decodeWord(bytes);
@@ -144,68 +222,43 @@ BookText parseBook(String path) {
     for (final ref in elements.where((e) => e.name.local == 'itemref')) {
       final href = items[ref.getAttribute('idref')]!;
       final name = Uri.decodeComponent(Uri(path: opf).resolve(href).path);
-      final body = html.parse(extract(name)).body!;
-      for (final node in body.querySelectorAll('script,style')) {
-        node.remove();
-      }
-      final start = paragraphs.length;
-      final buffer = StringBuffer();
-      void flush() {
-        add(buffer.toString());
-        buffer.clear();
-      }
-
-      void visit(dom.Node node) {
-        if (node is dom.Text) {
-          buffer.write(node.data);
-          return;
-        }
-        if (node is! dom.Element) return;
-        final heading = const {
-          'h1',
-          'h2',
-          'h3',
-          'h4',
-          'h5',
-          'h6',
-        }.contains(node.localName);
-        final block =
-            heading ||
-            const {
-              'p',
-              'div',
-              'section',
-              'article',
-              'li',
-              'pre',
-              'blockquote',
-              'td',
-              'br',
-              'hr',
-            }.contains(node.localName);
-        if (block) flush();
-        final target = labels['$name#${node.id}'];
-        if (target != null) chapters[paragraphs.length] = target;
-        if (heading && node.text.trim().isNotEmpty) {
-          chapters.putIfAbsent(
-            paragraphs.length,
-            () => node.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
-          );
-        }
-        for (final child in node.nodes) {
-          visit(child);
-        }
-        if (block) flush();
-      }
-
-      visit(body);
-      flush();
-      if (paragraphs.length > start && labels.containsKey(name)) {
-        chapters[start] = labels[name]!;
-      }
+      markup(extract(name), name, labels);
     }
   }
   if (paragraphs.isEmpty) throw const FormatException();
   chapters.removeWhere((index, _) => index >= paragraphs.length);
   return BookText(paragraphs, chapters);
+}
+
+BookText parseWordXml(List<int> bytes) {
+  final source = utf8.decode(bytes);
+  if (source.contains('<!DOCTYPE')) throw const FormatException();
+  final doc = XmlDocument.parse(source);
+  final lines = <String>[];
+  final chapters = <int, String>{};
+  for (final p in doc.descendants.whereType<XmlElement>().where(
+    (e) => e.name.local == 'p',
+  )) {
+    final text = StringBuffer();
+    var heading = false;
+    for (final node in p.descendants.whereType<XmlElement>()) {
+      switch (node.name.local) {
+        case 't':
+          text.write(node.innerText);
+        case 'br':
+        case 'tab':
+          text.write(' ');
+        case 'pStyle':
+          heading = node.attributes.any(
+            (a) => a.value.toLowerCase().startsWith('heading'),
+          );
+      }
+    }
+    final line = text.toString().trim();
+    if (line.isEmpty) continue;
+    if (heading) chapters[lines.length] = line;
+    lines.add(line);
+  }
+  if (lines.isEmpty) throw const FormatException();
+  return BookText(lines, chapters);
 }

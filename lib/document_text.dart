@@ -150,3 +150,126 @@ String decodeWord(Uint8List bytes) {
     throw const FormatException('Не удалось прочитать DOC');
   }
 }
+
+String webArchive(Uint8List bytes) {
+  final raw = latin1.decode(bytes).replaceAll('\r\n', '\n');
+  final boundary = RegExp(
+    r'boundary\s*=\s*"?([^"\s;]+)',
+    caseSensitive: false,
+  ).firstMatch(raw)?.group(1);
+  if (boundary == null || boundary.length > 200) throw const FormatException();
+  final marker = '\n--$boundary';
+  var start = raw.indexOf(marker);
+  for (var n = 0; start >= 0 && n < 256; n++) {
+    start += marker.length;
+    final end = raw.indexOf(marker, start);
+    if (end < 0) break;
+    final part = raw.substring(start, end);
+    start = end;
+    final split = part.indexOf('\n\n');
+    if (split < 0) continue;
+    final header = part.substring(0, split).toLowerCase();
+    if (!header.contains('text/html')) continue;
+    var body = part.substring(split + 2);
+    if (body.length > 12 * 1024 * 1024) throw const FormatException();
+    if (header.contains('base64')) {
+      return decodePlain(base64.decode(body.replaceAll(RegExp(r'\s'), '')));
+    }
+    if (header.contains('quoted-printable')) {
+      body = body
+          .replaceAll('=\n', '')
+          .replaceAllMapped(
+            RegExp('=([a-fA-F0-9]{2})'),
+            (m) => String.fromCharCode(int.parse(m[1]!, radix: 16)),
+          );
+    }
+    return decodePlain(latin1.encode(body));
+  }
+  throw const FormatException();
+}
+
+String rtfText(Uint8List bytes) {
+  final raw = latin1.decode(bytes).trimLeft();
+  if (!raw.startsWith(r'{\rtf')) throw const FormatException();
+  final russian = raw.contains(r'\ansicpg1251');
+  final groups = <(bool, int)>[];
+  var hidden = false, uc = 1, skip = 0;
+  final out = StringBuffer();
+  final control = RegExp(
+    r"([a-zA-Z]+)(-?\d+)? ?|'([a-fA-F0-9]{2})|(.)",
+    dotAll: true,
+  );
+  void emit(int c) {
+    if (skip > 0) {
+      skip--;
+      return;
+    }
+    if (!hidden) out.write(_ansi([c], russian));
+  }
+
+  for (int i = 0; i < raw.length;) {
+    final c = raw.codeUnitAt(i++);
+    if (c == 123) {
+      if (groups.length > 128) throw const FormatException();
+      groups.add((hidden, uc));
+    } else if (c == 125) {
+      if (groups.isEmpty) throw const FormatException();
+      (hidden, uc) = groups.removeLast();
+      skip = 0;
+    } else if (c == 92) {
+      final token = control.matchAsPrefix(raw, i);
+      if (token == null) throw const FormatException();
+      i = token.end;
+      final word = token[1] ?? token[4];
+      final arg = int.tryParse(token[2] ?? '') ?? 0;
+      if (token[3] != null) {
+        emit(int.parse(token[3]!, radix: 16));
+        continue;
+      }
+      if (const {
+        '*',
+        'fonttbl',
+        'colortbl',
+        'stylesheet',
+        'info',
+        'pict',
+        'object',
+        'fldinst',
+        'header',
+        'footer',
+        'listtable',
+        'generator',
+        'datastore',
+      }.contains(word)) {
+        hidden = true;
+      }
+      if (word == 'bin') {
+        if (arg < 0 || arg > raw.length - i) throw const FormatException();
+        i += arg;
+      }
+      if (hidden) continue;
+      switch (word) {
+        case 'uc':
+          uc = arg.clamp(0, 32);
+        case 'u':
+          out.writeCharCode(arg & 65535);
+          skip = uc;
+        case 'par':
+        case 'line':
+        case 'page':
+          out.writeln();
+        case 'tab':
+        case '~':
+          out.write(' ');
+        case '{':
+        case '}':
+        case '\\':
+          emit(word!.codeUnitAt(0));
+      }
+    } else if (c >= 32) {
+      emit(c);
+    }
+  }
+  if (groups.isNotEmpty) throw const FormatException();
+  return out.toString();
+}

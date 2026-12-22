@@ -181,7 +181,7 @@ class _LibraryState extends State<Library> {
                               ),
                               const SizedBox(height: 8),
                               const Text(
-                                'EPUB · FB2 · PDF · DOC · TXT',
+                                'EPUB · FB2 · PDF · DOC · DOCX\nTXT · RTF · HTML · MHTML',
                                 style: TextStyle(color: Color(0xff876c59)),
                               ),
                             ],

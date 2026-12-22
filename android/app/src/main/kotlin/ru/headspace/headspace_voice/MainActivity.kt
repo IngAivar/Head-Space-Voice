@@ -109,6 +109,8 @@ class MainActivity : FlutterActivity() {
                             val value = if (file.extension.equals("pdf", true)) {
                                 if (call.method == "pdfText") pdfText(applicationContext, file)
                                 else pdfPage(file, page, crop, detailed)
+                            } else if (file.extension.equals("docx", true)) {
+                                mapOf("docx" to wordXml(file))
                             } else file.absolutePath
                             runOnUiThread { result.success(value) }
                         } catch (_: Exception) {
@@ -182,17 +184,30 @@ class MainActivity : FlutterActivity() {
      */
     private class Duplicate(val hash: String) : Exception()
 
+    private fun wordXml(file: File): ByteArray = java.util.zip.ZipFile(file).use { zip ->
+        require(zip.size() <= 4096)
+        val entry = requireNotNull(zip.getEntry("word/document.xml"))
+        require(entry.size in 1..8388608)
+        zip.getInputStream(entry).use { stream ->
+            val bytes = ByteArray(entry.size.toInt())
+            java.io.DataInputStream(stream).readFully(bytes)
+            require(stream.read() == -1)
+            bytes
+        }
+    }
+
     private fun importBook(uri: Uri, external: ((String) -> Unit)? = null): String? {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
             ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
         if ('/' in name || name.substringBeforeLast('.').isBlank() ||
-            name.substringAfterLast('.', "").lowercase() !in setOf("epub", "fb2", "pdf", "doc", "txt"))
-            return "Выберите EPUB, FB2, PDF, DOC или TXT"
+            name.substringAfterLast('.', "").lowercase() !in setOf("docx", "rtf", "html", "htm", "mhtml", "mht", "epub", "fb2", "pdf", "doc", "txt"))
+            return "Формат файла не поддерживается"
 
         val extension = name.substringAfterLast('.').lowercase()
         val limit = when (extension) {
-            "doc", "txt", "fb2" -> 32L shl 20
+            "html", "htm", "rtf" -> 8L shl 20
+            "docx", "mht", "mhtml", "doc", "txt", "fb2" -> 32L shl 20
             "epub" -> 128L shl 20
             else -> if (external != null) 512L shl 20 else Long.MAX_VALUE
         }
@@ -212,12 +227,18 @@ class MainActivity : FlutterActivity() {
                 }
             }
             if (temp.length() == 0L) return "Файл пуст"
-            if (external != null || extension == "doc" || extension == "txt") {
+            if (external != null || extension !in setOf("pdf", "epub", "fb2")) {
                 val header = temp.inputStream().use { input ->
                     val bytes = ByteArray(8192)
                     String(bytes, 0, input.read(bytes), Charsets.UTF_8)
                 }
                 val valid = when (extension) {
+                    "docx" -> java.util.zip.ZipFile(temp).use {
+                        it.size() <= 4096 && it.getEntry("word/document.xml") != null
+                    }
+                    "html", "htm" -> '<' in header && '\u0000' !in header
+                    "mhtml", "mht" -> header.contains("multipart/", true)
+                    "rtf" -> header.trimStart().startsWith("{\\rtf")
                     "doc" -> temp.inputStream().use { java.io.DataInputStream(it).readLong() == 0xD0CF11E0A1B11AE1UL.toLong() }
                     "txt" -> !header.contains('\u0000') && !header.startsWith("%PDF-")
                     "pdf" -> header.take(1024).contains("%PDF-")

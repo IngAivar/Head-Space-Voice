@@ -146,6 +146,9 @@ class _ReaderState extends State<Reader> {
     }
     if (result is int) return result;
     fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
+    if (result is Map) {
+      return compute(parseWordXml, result['docx'] as Uint8List);
+    }
     return compute(parseBook, result as String);
   }
 
