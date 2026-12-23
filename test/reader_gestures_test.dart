@@ -17,9 +17,14 @@ void main() {
     tester,
   ) async {
     final saves = <String>[];
+    final brightness = <double?>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('books'),
       (call) async {
+        if (call.method == 'brightness') {
+          brightness.add(call.arguments as double?);
+          return call.arguments == null ? null : 0.65;
+        }
         if (call.method == 'open') return 3;
         if (call.method == 'position') return '0:0';
         if (call.method == 'save') saves.add(call.arguments['point'] as String);
@@ -34,8 +39,40 @@ void main() {
     );
     await tester.pumpAndSettle();
     final rect = tester.getRect(find.byType(PageView));
+    await tester.tap(find.text('Тест'));
+    await tester.pumpAndSettle();
+    expect(find.text('Полное название'), findsOneWidget);
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      'Тест',
+    );
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Полное название'), findsNothing);
     final left = rect.centerLeft + const Offset(48, 0);
     final right = rect.centerRight - const Offset(48, 0);
+    await tester.dragFrom(rect.center, const Offset(0, -100));
+    await tester.dragFrom(right, const Offset(0, 100));
+    expect(brightness, isEmpty);
+    final swipe = await tester.startGesture(left);
+    await swipe.moveBy(const Offset(0, -100));
+    expect(brightness, isNotEmpty);
+    expect(brightness, everyElement(isPositive));
+    await tester.pumpAndSettle();
+    expect(find.text('65%'), findsOneWidget);
+    final sun = tester.getCenter(find.byIcon(Icons.wb_sunny_rounded));
+    final percent = tester.getCenter(find.text('65%'));
+    expect(sun.dx, lessThan(rect.left + rect.width / 3));
+    expect(sun.dx, closeTo(percent.dx, 1));
+    expect(sun.dy, lessThan(percent.dy));
+    await swipe.up();
+    await tester.pumpAndSettle();
+    expect(find.text('65%'), findsNothing);
+    brightness.clear();
+    await tester.dragFrom(left, const Offset(0, 100));
+    expect(brightness, isNotEmpty);
+    expect(brightness, everyElement(isNegative));
+    brightness.clear();
     Future<void> tap(Offset at) async {
       await tester.tapAt(at);
       await tester.pumpAndSettle();
@@ -74,21 +111,37 @@ void main() {
     await tap(right);
     expect(saves.length, 4);
     final track = tester.getRect(find.bySemanticsLabel('Прогресс чтения'));
+    final cancelled = await tester.startGesture(
+      track.centerRight - const Offset(10, 0),
+    );
+    await cancelled.moveTo(track.center);
+    await tester.pump();
+    expect(controller.page, 1);
+    await cancelled.cancel();
+    await tester.pumpAndSettle();
+    expect(controller.page, 2);
+    expect(saves.length, 4);
     final drag = await tester.startGesture(
       track.centerRight - const Offset(10, 0),
     );
     await drag.moveTo(track.center);
     await tester.pump();
+    expect(controller.page, 1);
     await drag.moveTo(track.centerLeft + const Offset(2, 0));
     await tester.pump();
     expect(find.text('Страница 1'), findsOneWidget);
+    expect(controller.page, 0);
     expect(saves.length, 4);
     await drag.up();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('reading-preview')), findsNothing);
     expect(saves.last, '0:0');
+    expect(saves.length, 5);
     await tester.tap(find.byTooltip('Вернуться к месту чтения'));
     await tester.pumpAndSettle();
     expect(saves.last, '2:0');
+    expect(brightness, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    expect(brightness, [null]);
   });
 }

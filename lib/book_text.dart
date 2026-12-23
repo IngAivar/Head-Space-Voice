@@ -26,6 +26,7 @@ Map<String, String> _fontProperties(String css) {
 /// Stores text and chapters. Each PDF entry represents one source page.
 /// (Текст книги и указатель глав. Для PDF каждый элемент списка соответствует одному исходному листу.)
 class BookText {
+  final Map<String, String> details;
   final List<String> paragraphs;
   final Map<int, String> chapters;
   final bool pdf;
@@ -37,6 +38,7 @@ class BookText {
     this.paragraphs,
     this.chapters, {
     this.pdf = false,
+    this.details = const {},
     this.introLength = 0,
     this.fb2TitleParagraphs = const {},
     this.fb2Runs = const {},
@@ -47,6 +49,7 @@ class BookText {
 List<String> readBook(String path) => parseBook(path).paragraphs;
 
 BookText parseBook(String path) {
+  final details = <String, String>{};
   final chapters = <int, String>{};
   final file = File(path);
   const limit = 32 * 1024 * 1024;
@@ -265,6 +268,38 @@ BookText parseBook(String path) {
         .firstOrNull;
     if (info != null) {
       final fields = info.childElements;
+      final publication = info.parentElement?.getElement('publish-info');
+      details.addAll({
+        'Полное название': info.getElement('book-title')?.innerText ?? '',
+        'Автор': info
+            .findElements('author')
+            .map((author) {
+              final name = ['first-name', 'middle-name', 'last-name']
+                  .map((key) => author.getElement(key)?.innerText.trim() ?? '')
+                  .where((part) => part.isNotEmpty)
+                  .join(' ');
+              return name.isEmpty
+                  ? author.getElement('nickname')?.innerText ?? ''
+                  : name;
+            })
+            .where((name) => name.isNotEmpty)
+            .join(', '),
+        'Серия': info
+            .findElements('sequence')
+            .map(
+              (series) => _seriesName(
+                series.getAttribute('name'),
+                series.getAttribute('number'),
+              ),
+            )
+            .where((name) => name.isNotEmpty)
+            .join(', '),
+        'Жанр': info.findElements('genre').map((e) => e.innerText).join(', '),
+        'Язык': info.getElement('lang')?.innerText ?? '',
+        'Издательство': publication?.getElement('publisher')?.innerText ?? '',
+        'Год издания': publication?.getElement('year')?.innerText ?? '',
+        'ISBN': publication?.getElement('isbn')?.innerText ?? '',
+      });
       final cover = fields
           .where((e) => e.name.local == 'coverpage')
           .firstOrNull;
@@ -278,6 +313,7 @@ BookText parseBook(String path) {
         visit(annotation);
         if (paragraphs.length == 1) add(annotation.innerText);
         introLength = paragraphs.length;
+        details['Аннотация'] = paragraphs.skip(1).join('\n\n');
       }
     }
     for (final body in doc.rootElement.childElements.where(
@@ -301,6 +337,50 @@ BookText parseBook(String path) {
         .firstWhere((e) => e.name.local == 'rootfile')
         .getAttribute('full-path')!;
     final package = XmlDocument.parse(extract(opf));
+    final metadata = package.rootElement.childElements
+        .where((e) => e.name.local == 'metadata')
+        .firstOrNull;
+    if (metadata != null) {
+      Iterable<XmlElement> fields(String key) =>
+          metadata.childElements.where((e) => e.name.local == key);
+      String values(String key) =>
+          fields(key)
+              .map((e) => e.innerText.trim())
+              .where((s) => s.isNotEmpty)
+              .join(', ');
+      final meta = fields('meta');
+      String? calibre(String key) => meta
+          .where((e) => e.getAttribute('name') == 'calibre:$key')
+          .firstOrNull
+          ?.getAttribute('content');
+      final collection = meta
+          .where((e) => e.getAttribute('property') == 'belongs-to-collection')
+          .firstOrNull;
+      final position = meta
+          .where(
+            (e) =>
+                e.getAttribute('property') == 'group-position' &&
+                e.getAttribute('refines') ==
+                    '#${collection?.getAttribute('id')}',
+          )
+          .firstOrNull;
+      final description = values('description');
+      details.addAll({
+        'Полное название': values('title'),
+        'Автор': values('creator'),
+        'Серия': _seriesName(
+          collection?.innerText ?? calibre('series'),
+          collection == null ? calibre('series_index') : position?.innerText,
+        ),
+        'Жанр': values('subject'),
+        'Язык': values('language'),
+        'Издательство': values('publisher'),
+        'Дата издания': values('date'),
+        'Аннотация': description.contains('<')
+            ? html.parseFragment(description).text ?? ''
+            : description,
+      });
+    }
     final elements = package.descendants.whereType<XmlElement>();
     final items = {
       for (final item in elements.where((e) => e.name.local == 'item'))
@@ -366,14 +446,21 @@ BookText parseBook(String path) {
   }
   if (paragraphs.isEmpty && images.isEmpty) throw const FormatException();
   chapters.removeWhere((index, _) => index >= paragraphs.length);
+  details.removeWhere((_, value) => value.trim().isEmpty);
   return BookText(
     paragraphs,
     chapters,
+    details: details.map((key, value) => MapEntry(key, value.trim())),
     imagesBefore: images,
     introLength: introLength,
     fb2TitleParagraphs: fb2TitleParagraphs,
     fb2Runs: fb2Runs,
   );
+}
+
+String _seriesName(String? name, String? number) {
+  if (name == null || name.trim().isEmpty) return '';
+  return number == null || number.isEmpty ? name : '$name · № $number';
 }
 
 BookText parseWordXml(List<int> bytes) {

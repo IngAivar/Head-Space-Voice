@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart' show compute;
+
+import 'cover.dart';
 import 'reader.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -32,6 +35,94 @@ class _LibraryState extends State<Library> {
   static const channel = MethodChannel('books');
   List<String> books = [];
   bool busy = true;
+
+  Future<Uint8List?> coverFor(String id, String format) async {
+    if (format != 'FB2' && format != 'EPUB') return null;
+    final path = await channel.invokeMethod<String>('open', {'id': id});
+    return path == null ? null : compute(readCover, path);
+  }
+
+  final covers = <String, Future<Uint8List?>>{};
+  Future<void> coverQueue = Future.value();
+
+  Future<Uint8List?> cachedCover(String id, String format) {
+    final cached = covers[id];
+    if (cached != null) return cached;
+    if (covers.length >= 12) covers.remove(covers.keys.first);
+    final future = coverQueue.then<Uint8List?>(
+      (_) => mounted && covers.containsKey(id) ? coverFor(id, format) : null,
+    );
+    coverQueue = future.then<void>((_) {}, onError: (Object _) {});
+    return covers[id] = future;
+  }
+
+  Widget coverImage(Future<Uint8List?> cover, {bool small = false}) {
+    final placeholder = ColoredBox(
+      color: Color(0xfff3e7d8),
+      child: Center(
+        child: Icon(
+          Icons.book_outlined,
+          size: small ? 26 : 64,
+          color: clay,
+          semanticLabel: 'Нет обложки',
+        ),
+      ),
+    );
+    return FutureBuilder<Uint8List?>(
+      future: cover,
+      builder: (_, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return small
+              ? placeholder
+              : const Center(child: CircularProgressIndicator());
+        }
+        final data = snapshot.data;
+        if (data == null || data.isEmpty) return placeholder;
+        return Image.memory(
+          data,
+          fit: small ? BoxFit.cover : BoxFit.contain,
+          cacheWidth: small ? 216 : 504,
+          semanticLabel: 'Обложка книги',
+          errorBuilder: (_, _, _) => placeholder,
+        );
+      },
+    );
+  }
+
+  void showInfo(Future<Uint8List?> cover, String title, String format) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xfffff8ef),
+        scrollable: true,
+        title: const Text('О книге'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(width: 168, height: 240, child: coverImage(cover)),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'serif',
+                fontSize: 20,
+                color: ink,
+              ),
+            ),
+            Text(format, style: const TextStyle(color: clay)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
   bool failed = false;
 
   @override
@@ -60,7 +151,11 @@ class _LibraryState extends State<Library> {
       final title = entry.substring(id.length + 1, entry.lastIndexOf('.'));
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute<void>(
-          builder: (_) => Reader(id: id, title: title),
+          builder: (_) => Reader(
+            id: id,
+            title: title,
+            format: entry.split('.').last.toUpperCase(),
+          ),
         ),
         (route) => route.isFirst,
       );
@@ -191,8 +286,17 @@ class _LibraryState extends State<Library> {
                           itemCount: books.length,
                           itemBuilder: (context, i) {
                             final entry = books[i];
-                            final name = entry.substring(entry.indexOf('/') + 1);
+                            final name = entry.substring(
+                              entry.indexOf('/') + 1,
+                            );
                             final dot = name.lastIndexOf('.');
+                            final format = name
+                                .substring(dot + 1)
+                                .toUpperCase();
+                            final cover = cachedCover(
+                              entry.split('/').first,
+                              format,
+                            );
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 12),
                               child: Material(
@@ -203,6 +307,7 @@ class _LibraryState extends State<Library> {
                                 ),
                                 clipBehavior: Clip.antiAlias,
                                 child: ListTile(
+                                  key: ValueKey(entry),
                                   onTap: busy
                                       ? null
                                       : () => Navigator.push(
@@ -211,14 +316,71 @@ class _LibraryState extends State<Library> {
                                             builder: (_) => Reader(
                                               id: entry.split('/').first,
                                               title: name.substring(0, dot),
+                                              format: format,
                                             ),
                                           ),
                                         ),
-                                  contentPadding: const EdgeInsets.all(12),
-                                  leading: const Icon(
-                                    Icons.book_outlined,
-                                    color: clay,
-                                    size: 32,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 4,
+                                  ),
+                                  horizontalTitleGap: 4,
+                                  title: Row(
+                                    children: [
+                                      Tooltip(
+                                        message: 'О книге',
+                                        child: InkWell(
+                                          onTap: busy
+                                              ? null
+                                              : () => showInfo(
+                                                  cover,
+                                                  name.substring(0, dot),
+                                                  format,
+                                                ),
+                                          child: SizedBox(
+                                            width: 72,
+                                            height: 108,
+                                            child: Material(
+                                              elevation: 3,
+                                              shadowColor: const Color(
+                                                0x66492f24,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: coverImage(
+                                                cover,
+                                                small: true,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              name.substring(0, dot),
+                                              style: const TextStyle(
+                                                fontFamily: 'serif',
+                                                fontSize: 19,
+                                                color: ink,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              format,
+                                              style: const TextStyle(
+                                                color: clay,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                   trailing: IconButton(
                                     tooltip: 'Удалить книгу',
@@ -273,18 +435,6 @@ class _LibraryState extends State<Library> {
                                               );
                                             }
                                           },
-                                  ),
-                                  title: Text(
-                                    name.substring(0, dot),
-                                    style: const TextStyle(
-                                      fontFamily: 'serif',
-                                      fontSize: 19,
-                                      color: ink,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    name.substring(dot + 1).toUpperCase(),
-                                    style: const TextStyle(color: clay),
                                   ),
                                 ),
                               ),

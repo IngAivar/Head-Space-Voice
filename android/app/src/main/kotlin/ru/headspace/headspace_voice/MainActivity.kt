@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +20,21 @@ import kotlin.concurrent.thread
  */
 class MainActivity : FlutterActivity() {
     private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var originalBrightness: Float? = null
+
+    private fun adjustBrightness(delta: Double?) {
+        val params = window.attributes
+        if (delta == null) {
+            params.screenBrightness = originalBrightness ?: return
+            originalBrightness = null
+        } else {
+            if (originalBrightness == null) originalBrightness = params.screenBrightness
+            val current = params.screenBrightness.takeIf { it >= 0f }
+                ?: Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
+            params.screenBrightness = (current + delta.toFloat()).coerceIn(0.01f, 1f)
+        }
+        window.attributes = params
+    }
 
     override fun onDestroy() {
         reader.shutdownNow()
@@ -72,6 +88,10 @@ class MainActivity : FlutterActivity() {
         booksChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "incoming" -> openIncoming(result)
+                "brightness" -> {
+                    adjustBrightness(call.arguments as? Double)
+                    result.success(window.attributes.screenBrightness.toDouble())
+                }
                 "list" -> reader.execute {
                     try {
                         val entries = checkNotNull(library.listFiles()).filter { it.isDirectory }

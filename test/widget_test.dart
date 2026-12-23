@@ -20,6 +20,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Война / мир. Том 1'), findsOneWidget);
     expect(find.text('FB2'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.book_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('О книге'), findsOneWidget);
+    expect(find.byIcon(Icons.book_outlined), findsNWidgets(2));
+    await tester.tap(find.text('Закрыть'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.book_outlined), findsOneWidget);
   });
   testWidgets('Копирование и удаление требуют подтверждения', (tester) async {
     final books = ['id/Детство.epub'];

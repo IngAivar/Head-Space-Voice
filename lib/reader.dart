@@ -13,7 +13,8 @@ const _books = MethodChannel('books');
 class Reader extends StatefulWidget {
   final String id;
   final String title;
-  const Reader({super.key, required this.id, required this.title});
+  final String? format;
+  const Reader({super.key, required this.id, required this.title, this.format});
   @override
   State<Reader> createState() => _ReaderState();
 }
@@ -25,6 +26,7 @@ class _ReaderState extends State<Reader> {
   Place point = (0, 0);
   Place? previous;
   bool hidden = false;
+  bool brightnessChanged = false;
   bool imageBook = false;
   bool reflow = false, extracting = false, crop = true;
   BookText? pdfBook;
@@ -131,6 +133,7 @@ class _ReaderState extends State<Reader> {
 
   @override
   void dispose() {
+    if (brightnessChanged) _books.invokeMethod<void>('brightness');
     if (hidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
@@ -154,6 +157,69 @@ class _ReaderState extends State<Reader> {
       return compute(parseWordXml, result['docx'] as Uint8List);
     }
     return compute(parseBook, result as String);
+  }
+
+  void showDetails(Object? data) {
+    final metadata = data is BookText ? data.details : const <String, String>{};
+    final fields = {
+      'Полное название': widget.title,
+      ...metadata,
+      if (widget.format != null) 'Формат': widget.format!,
+    };
+    final annotation = fields.remove('Аннотация');
+    if (annotation != null) fields['Аннотация'] = annotation;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xfffff8ef),
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .85,
+      ),
+      builder: (context) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Center(
+                child: Text(
+                  'О книге',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 22,
+                    color: _ink,
+                  ),
+                ),
+              ),
+              for (final field in fields.entries) ...[
+                const SizedBox(height: 16),
+                Text(
+                  field.key,
+                  style: const TextStyle(
+                    color: _clay,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  field.value,
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: field.key == 'Полное название' ? 21 : 17,
+                    height: 1.35,
+                    color: _ink,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void remember(Place p) {
@@ -266,11 +332,20 @@ class _ReaderState extends State<Reader> {
               shape: const Border(bottom: _panelLine),
               foregroundColor: const Color(0xff492f24),
               leading: BackButton(onPressed: () => Navigator.pop(context)),
-              title: Text(
-                widget.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontFamily: 'serif', fontSize: 20),
+              title: InkWell(
+                onTap: () => showDetails(snapshot.data),
+                child: SizedBox(
+                  height: 48,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontFamily: 'serif', fontSize: 20),
+                    ),
+                  ),
+                ),
               ),
             ),
       body: SafeArea(
@@ -385,6 +460,133 @@ class _PagesState extends State<_Pages> {
   int? preview;
   bool failed = false;
   bool zoomed = false;
+  final fingers = <int>{};
+  Offset? brightnessStart;
+  bool adjusting = false;
+  final brightness = ValueNotifier<double?>(null);
+
+  void finishSwipe(PointerEvent event) {
+    fingers.remove(event.pointer);
+    adjusting = false;
+    brightnessStart = null;
+    brightness.value = null;
+  }
+
+  Future<void> changeBrightness(double delta) async {
+    widget.owner.brightnessChanged = true;
+    final value = await _books.invokeMethod<double>('brightness', delta);
+    if (!mounted || !adjusting || value == null) return;
+    brightness.value = value;
+  }
+
+  Widget brightnessIndicator() => Positioned(
+    top: 0,
+    bottom: 0,
+    left: 8,
+    child: IgnorePointer(
+      child: ValueListenableBuilder<double?>(
+        valueListenable: brightness,
+        builder: (_, value, _) => AnimatedSwitcher(
+          duration: const Duration(milliseconds: 230),
+          reverseDuration: const Duration(milliseconds: 120),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) => SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(-1.25, 0),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+          child: value == null
+              ? const SizedBox.shrink()
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Container(
+                    width: 52,
+                    height: 210,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xf5492f24),
+                      borderRadius: BorderRadius.circular(26),
+                    ),
+                    child: Column(
+                      children: [
+                        const Icon(
+                          Icons.wb_sunny_rounded,
+                          color: Color(0xffffce85),
+                          size: 21,
+                        ),
+                        const SizedBox(height: 12),
+                        Expanded(
+                          child: RotatedBox(
+                            quarterTurns: 3,
+                            child: LinearProgressIndicator(
+                              value: value,
+                              minHeight: 6,
+                              borderRadius: BorderRadius.circular(6),
+                              color: const Color(0xffffce85),
+                              backgroundColor: const Color(0x55ffffff),
+                              semanticsLabel: 'Яркость',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '${(value * 100).round()}%',
+                            style: const TextStyle(
+                              color: Color(0xfffff8ef),
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    ),
+  );
+
+  Widget brightnessArea(Widget child) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerDown: (event) {
+      fingers.add(event.pointer);
+      adjusting = false;
+      brightness.value = null;
+      brightnessStart =
+          fingers.length == 1 &&
+              !zoomed &&
+              event.position.dx < MediaQuery.sizeOf(context).width / 3
+          ? event.position
+          : null;
+    },
+    onPointerUp: finishSwipe,
+    onPointerCancel: finishSwipe,
+    onPointerMove: (event) {
+      final start = brightnessStart;
+      if (start == null || zoomed) return;
+      final offset = event.position - start;
+      if (!adjusting) {
+        if (offset.distance < 18) return;
+        if (offset.dy.abs() <= offset.dx.abs()) {
+          brightnessStart = null;
+          return;
+        }
+        adjusting = true;
+      }
+      brightnessStart = event.position;
+      changeBrightness(-offset.dy / widget.size.height);
+    },
+    child: child,
+  );
   final chapters = <(int, String)>[];
 
   @override
@@ -454,8 +656,25 @@ class _PagesState extends State<_Pages> {
 
   @override
   void dispose() {
+    brightness.dispose();
     controller?.dispose();
     super.dispose();
+  }
+
+  void previewPage(int index) {
+    if (preview == index) return;
+    // Keep current and the saved position unchanged until the drag ends.
+    setState(() {
+      preview = index;
+      zoomed = false;
+    });
+    controller!.jumpToPage(index);
+  }
+
+  void cancelPreview() {
+    if (preview == null) return;
+    controller!.jumpToPage(current);
+    setState(() => preview = null);
   }
 
   void go(int index, {bool jump = false, bool undo = false}) {
@@ -482,7 +701,7 @@ class _PagesState extends State<_Pages> {
   Widget sheet(BuildContext context, int index) {
     final l = layout;
     if (l == null) {
-      images.removeWhere((key, _) => (key - current).abs() > 1);
+      images.removeWhere((key, _) => (key - (preview ?? current)).abs() > 1);
       final image = images.putIfAbsent(
         index,
         () => _books.invokeMethod<Uint8List>('page', {
@@ -596,88 +815,91 @@ class _PagesState extends State<_Pages> {
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: SizedBox(
-            height: widget.size.height,
-            child: LayoutBuilder(
-              builder: (context, bounds) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    excludeFromSemantics: true,
-                    onLongPress: () {},
-                    onTapUp: (tap) {
-                      final fraction = tap.localPosition.dx / bounds.maxWidth;
-                      if (fraction >= 1 / 3 && fraction <= 2 / 3) {
-                        widget.owner.toggleBars();
-                      } else if (fraction < 1 / 3 && current > 0) {
-                        go(current - 1);
-                      } else if (fraction > 2 / 3 && current < last) {
-                        go(current + 1);
-                      }
-                    },
-                    child: PageView.builder(
-                      controller: controller,
-                      physics: zoomed
-                          ? const NeverScrollableScrollPhysics()
-                          : null,
-                      itemCount: count,
-                      onPageChanged: (index) {
-                        if (index != current) {
-                          setState(() {
-                            current = index;
-                            zoomed = false;
-                          });
-                          widget.owner.remember(at(index));
+          child: brightnessArea(
+            SizedBox(
+              height: widget.size.height,
+              child: LayoutBuilder(
+                builder: (context, bounds) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      excludeFromSemantics: true,
+                      onLongPress: () {},
+                      onTapUp: (tap) {
+                        final fraction = tap.localPosition.dx / bounds.maxWidth;
+                        if (fraction >= 1 / 3 && fraction <= 2 / 3) {
+                          widget.owner.toggleBars();
+                        } else if (fraction < 1 / 3 && current > 0) {
+                          go(current - 1);
+                        } else if (fraction > 2 / 3 && current < last) {
+                          go(current + 1);
                         }
                       },
-                      itemBuilder: sheet,
+                      child: PageView.builder(
+                        controller: controller,
+                        physics: zoomed
+                            ? const NeverScrollableScrollPhysics()
+                            : null,
+                        itemCount: count,
+                        onPageChanged: (index) {
+                          if (preview == null && index != current) {
+                            setState(() {
+                              current = index;
+                              zoomed = false;
+                            });
+                            widget.owner.remember(at(index));
+                          }
+                        },
+                        itemBuilder: sheet,
+                      ),
                     ),
-                  ),
-                  if (preview != null)
-                    Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: 8,
-                      child: IgnorePointer(
-                        child: Align(
-                          alignment: Alignment(
-                            last == 0 ? 0 : shown * 2 / last - 1,
-                            0,
-                          ),
-                          child: Material(
-                            color: _ink,
-                            elevation: 5,
-                            borderRadius: BorderRadius.circular(14),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12,
-                              ),
-                              child: Text(
-                                previewTitle(chapters, shown),
-                                key: const ValueKey('reading-preview'),
-                                textAlign: TextAlign.center,
-                                maxLines:
-                                    ((bounds.maxHeight - 34) /
-                                            MediaQuery.textScalerOf(context)
-                                                .scale(23))
-                                        .floor()
-                                        .clamp(1, 6),
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  height: 1.3,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xfffff8ef),
+                    brightnessIndicator(),
+                    if (preview != null)
+                      Positioned(
+                        left: 16,
+                        right: 16,
+                        bottom: 8,
+                        child: IgnorePointer(
+                          child: Align(
+                            alignment: Alignment(
+                              last == 0 ? 0 : shown * 2 / last - 1,
+                              0,
+                            ),
+                            child: Material(
+                              color: _ink,
+                              elevation: 5,
+                              borderRadius: BorderRadius.circular(14),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 12,
+                                ),
+                                child: Text(
+                                  previewTitle(chapters, shown),
+                                  key: const ValueKey('reading-preview'),
+                                  textAlign: TextAlign.center,
+                                  maxLines:
+                                      ((bounds.maxHeight - 34) /
+                                              MediaQuery.textScalerOf(context)
+                                                  .scale(23))
+                                          .floor()
+                                          .clamp(1, 6),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    height: 1.3,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xfffff8ef),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -740,22 +962,22 @@ class _PagesState extends State<_Pages> {
                             behavior: HitTestBehavior.opaque,
                             onTapUp: (d) =>
                                 go(page(d.localPosition.dx), jump: true),
-                            onHorizontalDragStart: (d) => setState(
-                              () => preview = page(d.localPosition.dx),
-                            ),
-                            onHorizontalDragUpdate: (d) => setState(
-                              () => preview = page(d.localPosition.dx),
-                            ),
-                            onHorizontalDragCancel: () =>
-                                setState(() => preview = null),
+                            onHorizontalDragStart: (d) =>
+                                previewPage(page(d.localPosition.dx)),
+                            onHorizontalDragUpdate: (d) =>
+                                previewPage(page(d.localPosition.dx)),
+                            onHorizontalDragCancel: cancelPreview,
                             onHorizontalDragEnd: (d) {
                               final target = preview ?? current;
                               setState(() => preview = null);
                               go(target, jump: true);
                             },
-                            child: CustomPaint(
-                              size: box.biggest,
-                              painter: _Track(shown, last, chapters),
+                            child: Listener(
+                              onPointerCancel: (_) => cancelPreview(),
+                              child: CustomPaint(
+                                size: box.biggest,
+                                painter: _Track(shown, last, chapters),
+                              ),
                             ),
                           ),
                         );
