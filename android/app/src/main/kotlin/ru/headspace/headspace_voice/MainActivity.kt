@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Xml
+import org.xmlpull.v1.XmlPullParser
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -70,12 +72,17 @@ class MainActivity : FlutterActivity() {
         booksChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "incoming" -> openIncoming(result)
-                "list" -> try {
-                    result.success(checkNotNull(library.listFiles()).filter { it.isDirectory }
-                        .sortedByDescending { it.lastModified() }
-                        .mapNotNull { dir -> dir.listFiles()?.singleOrNull()?.let { dir.name + "/" + it.name } })
-                } catch (_: Exception) {
-                    result.error("read", "Не удалось открыть библиотеку", null)
+                "list" -> reader.execute {
+                    try {
+                        val entries = checkNotNull(library.listFiles()).filter { it.isDirectory }
+                            .sortedByDescending { it.lastModified() }
+                            .mapNotNull { dir ->
+                                dir.listFiles()?.singleOrNull()?.let { dir.name + "/" + displayName(it) }
+                            }
+                        runOnUiThread { result.success(entries) }
+                    } catch (_: Exception) {
+                        runOnUiThread { result.error("read", "Не удалось открыть библиотеку", null) }
+                    }
                 }
                 "fontSize" -> {
                     val size = call.arguments as? Int
@@ -196,6 +203,44 @@ class MainActivity : FlutterActivity() {
             require(stream.read() == -1)
             bytes
         }
+    }
+
+    private fun displayName(file: File): String {
+        if (!file.extension.equals("fb2", ignoreCase = true)) return file.name
+        val title = try {
+            fb2Title(file)
+        } catch (_: Exception) {
+            null
+        } ?: return file.name
+        val copy = file.parentFile?.name?.substringAfter('-', "").orEmpty()
+        val suffix = if (copy.isEmpty()) "" else " ($copy)"
+        return "$title$suffix.${file.extension}"
+    }
+
+    // Stop at the title or the end of metadata, before the body and binary images.
+    private fun fb2Title(file: File): String? = file.inputStream().buffered().use { input ->
+        val xml = Xml.newPullParser()
+        xml.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+        xml.setInput(input, null)
+        val path = mutableListOf<String>()
+        val target = listOf("FictionBook", "description", "title-info", "book-title")
+        while (true) {
+            when (xml.next()) {
+                XmlPullParser.START_TAG -> {
+                    if (xml.depth == 2 && xml.name == "body") break
+                    path.add(xml.name)
+                    if (path == target) {
+                        return@use xml.nextText().replace(Regex("""\s+"""), " ").trim().ifBlank { null }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (xml.depth == 2 && xml.name == "description") break
+                    path.removeAt(path.lastIndex)
+                }
+                XmlPullParser.END_DOCUMENT -> break
+            }
+        }
+        null
     }
 
     private fun importBook(uri: Uri, external: ((String) -> Unit)? = null): String? {

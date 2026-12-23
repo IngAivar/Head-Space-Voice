@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:headspace_voice/book_text.dart';
@@ -5,6 +7,73 @@ import 'package:headspace_voice/pagination.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'FB2 preserves nested emphasis without changing size or nearby text',
+    () {
+      final dir = Directory.systemTemp.createTempSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/style.fb2')
+        ..writeAsStringSync(
+          '<FictionBook><stylesheet>.note {font-style: italic; font-size: 80px}</stylesheet>'
+          '<body><cite><p>A <strong>B <emphasis>C</emphasis></strong> D '
+          '<style name="note">E</style></p></cite></body></FictionBook>',
+        );
+      final book = parseBook(file.path);
+      final painter = Layout(
+        book,
+        const Size(300, 450),
+        TextScaler.noScaling,
+        fontSize: 16,
+      ).painter(0);
+      addTearDown(painter.dispose);
+      final span = painter.text! as TextSpan;
+      expect(span.toPlainText(), 'A B C D E');
+      expect(span.style!.fontSize, 16);
+      final styles = span.children!.map((s) => s.style!).toList();
+      expect(styles.map((s) => s.fontWeight), [
+        null,
+        FontWeight.bold,
+        FontWeight.bold,
+        null,
+        null,
+      ]);
+      expect(styles.map((s) => s.fontStyle), [
+        null,
+        null,
+        FontStyle.italic,
+        null,
+        FontStyle.italic,
+      ]);
+      expect(styles.every((s) => s.fontSize == null), isTrue);
+    },
+  );
+  test('FB2 chapter number and title share centered bold styling and one page', () async {
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/chapter.fb2')
+      ..writeAsStringSync(
+        '<FictionBook><body><section><title><p>Глава 1</p><p>Начало</p></title>'
+        '<p>Текст</p></section></body></FictionBook>',
+      );
+    final book = parseBook(file.path);
+    expect(book.chapters, {0: 'Глава 1 Начало'});
+    final layout = Layout(book, const Size(300, 450), TextScaler.noScaling);
+    await layout.paginate();
+    expect(layout.pages.single.length, 3);
+    for (var i = 0; i < 3; i++) {
+      final painter = layout.painter(i);
+      addTearDown(painter.dispose);
+      expect(painter.textAlign, i < 2 ? TextAlign.center : TextAlign.start);
+      if (i < 2) {
+        final line = painter.computeLineMetrics().single;
+        expect(line.left + line.width / 2, closeTo(layout.size.width / 2, 1));
+      }
+      expect(
+        painter.text!.style!.fontWeight,
+        i < 2 ? FontWeight.bold : FontWeight.normal,
+      );
+    }
+  });
   final text = List.generate(900, (i) => 'Слово$i').join(' ');
   final book = BookText(['Вступление', text, 'Конец'], {});
   test(

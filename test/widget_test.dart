@@ -15,10 +15,10 @@ void main() {
     await tester.tap(find.text('Добавить книгу'));
     await tester.pumpAndSettle();
     expect(find.text('Добавьте первую книгу'), findsOneWidget);
-    books.add('Война и мир.fb2');
+    books.add('id/Война / мир. Том 1.FB2');
     await tester.tap(find.text('Добавить книгу'));
     await tester.pumpAndSettle();
-    expect(find.text('Война и мир'), findsOneWidget);
+    expect(find.text('Война / мир. Том 1'), findsOneWidget);
     expect(find.text('FB2'), findsOneWidget);
   });
   testWidgets('Копирование и удаление требуют подтверждения', (tester) async {

@@ -191,7 +191,7 @@ class _LibraryState extends State<Library> {
                           itemCount: books.length,
                           itemBuilder: (context, i) {
                             final entry = books[i];
-                            final name = entry.split('/').last;
+                            final name = entry.substring(entry.indexOf('/') + 1);
                             final dot = name.lastIndexOf('.');
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 12),

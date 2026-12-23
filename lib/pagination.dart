@@ -1,5 +1,8 @@
 import 'package:flutter/widgets.dart';
 
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'book_text.dart';
 
 typedef Place = (int, int);
@@ -9,14 +12,16 @@ typedef Place = (int, int);
 class Fragment {
   final int paragraph, start, end;
   final double top, height, skip;
+  final Uint8List? image;
   const Fragment(
     this.paragraph,
     this.start,
     this.end,
     this.top,
     this.height,
-    this.skip,
-  );
+    this.skip, [
+    this.image,
+  ]);
 }
 
 /// Fits complete lines on pages and locates saved text positions.
@@ -26,14 +31,60 @@ class Layout {
   final Size size;
   final TextScaler scaler;
   final List<List<Fragment>> pages = [];
+  Future<double> imageHeight(Uint8List bytes) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        return (size.width * descriptor.height / descriptor.width)
+            .clamp(1.0, size.height)
+            .toDouble();
+      } finally {
+        descriptor.dispose();
+      }
+    } catch (_) {
+      return 40;
+    } finally {
+      buffer.dispose();
+    }
+  }
+
   final double fontSize;
   Layout(this.book, this.size, this.scaler, {this.fontSize = 18});
 
+  TextSpan _styledRun(Fb2Run run) {
+    final style = run.style;
+    final weight = style['font-weight'];
+    final numeric = int.tryParse(weight ?? '');
+    return TextSpan(
+      text: run.text,
+      style: TextStyle(
+        fontWeight: switch (weight) {
+          'bold' || 'bolder' => FontWeight.bold,
+          'normal' => FontWeight.normal,
+          'lighter' => FontWeight.w300,
+          _ =>
+            numeric == null
+                ? null
+                : FontWeight.values[(numeric ~/ 100 - 1).clamp(0, 8)],
+        },
+        fontStyle: switch (style['font-style']) {
+          'italic' || 'oblique' => FontStyle.italic,
+          'normal' => FontStyle.normal,
+          _ => null,
+        },
+      ),
+    );
+  }
+
   TextPainter painter(int index) {
-    final heading = book.chapters.containsKey(index);
+    final title = book.fb2TitleParagraphs.contains(index);
+    final heading = title || book.chapters.containsKey(index);
+    final runs = book.fb2Runs[index];
     return TextPainter(
       text: TextSpan(
-        text: book.paragraphs[index],
+        text: runs == null ? book.paragraphs[index] : null,
+        children: runs?.map(_styledRun).toList(),
         style: TextStyle(
           fontFamily: 'serif',
           fontSize: heading ? fontSize + 2 : fontSize,
@@ -43,13 +94,19 @@ class Layout {
         ),
       ),
       textDirection: TextDirection.ltr,
+      textAlign: title ? TextAlign.center : TextAlign.start,
       textScaler: scaler,
-    )..layout(maxWidth: size.width);
+    )..layout(minWidth: title ? size.width : 0, maxWidth: size.width);
   }
 
   Place place(int page) {
     final first = pages[page].first;
-    return (first.paragraph, first.start);
+    if (first.image != null) return (first.paragraph, first.start);
+    return (
+      first.paragraph,
+      first.start +
+          (first.paragraph == 0 ? book.imagesBefore[0]?.length ?? 0 : 0),
+    );
   }
 
   int locate(Place target) {
@@ -70,7 +127,36 @@ class Layout {
     var y = 0.0;
     var page = <Fragment>[];
     final watch = Stopwatch()..start();
-    for (var i = 0; i < book.paragraphs.length; i++) {
+    for (var i = 0; i <= book.paragraphs.length; i++) {
+      final images = book.imagesBefore[i];
+      if (images != null) {
+        // Keep existing paragraph numbers by indexing images beyond the preceding text.
+        for (var j = 0; j < images.length; j++) {
+          final position = i == 0
+              ? (0, j)
+              : (i - 1, book.paragraphs[i - 1].length + 1 + j);
+          final height = await imageHeight(images[j]);
+          if (cancelled?.call() == true) return;
+          if (page.isNotEmpty && y + height > size.height) {
+            pages.add(page);
+            page = [];
+            y = 0;
+          }
+          page.add(
+            Fragment(
+              position.$1,
+              position.$2,
+              position.$2,
+              y,
+              height,
+              0,
+              images[j],
+            ),
+          );
+          y += height + 10;
+        }
+      }
+      if (i == book.paragraphs.length) break;
       if (watch.elapsedMilliseconds > 12) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
         if (cancelled?.call() == true) return;
@@ -138,6 +224,7 @@ class SheetPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     for (final part in layout.pages[page]) {
+      if (part.image != null) continue;
       final text = layout.painter(part.paragraph);
       canvas.save();
       canvas.clipRect(Rect.fromLTWH(0, part.top, size.width, part.height));

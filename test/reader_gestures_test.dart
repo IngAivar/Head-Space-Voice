@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:headspace_voice/reader.dart';
-import 'package:headspace_voice/page_turn.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -48,22 +47,27 @@ void main() {
     expect(find.byKey(const ValueKey('reader-footer')), findsNothing);
     expect(find.byType(AppBar), findsNothing);
     expect(find.byTooltip('Следующая страница'), findsNothing);
-    expect(find.byType(PageTurn), findsNothing);
     await tap(rect.center);
     expect(find.byKey(const ValueKey('reader-footer')), findsOneWidget);
     expect(find.byType(AppBar), findsOneWidget);
     await tester.longPressAt(right);
     await tester.pumpAndSettle();
     expect(saves, isEmpty);
+    final controller = tester
+        .widget<PageView>(find.byType(PageView))
+        .controller!;
     await tester.tapAt(right);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
-    expect(tester.widget<PageTurn>(find.byType(PageTurn)).forward, isTrue);
+    expect(controller.page, inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(controller.page, 1);
     await tester.tapAt(left);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
-    expect(tester.widget<PageTurn>(find.byType(PageTurn)).forward, isFalse);
+    expect(controller.page, inExclusiveRange(0, 1));
     await tester.pumpAndSettle();
     await tester.dragFrom(right, Offset(-rect.width * .65, 0));
-    expect(find.byType(PageTurn), findsNothing);
     await tester.pumpAndSettle();
     expect(saves, ['1:0', '0:0', '1:0']);
     await tap(right);

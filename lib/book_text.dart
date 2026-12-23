@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'document_text.dart';
 
@@ -8,13 +9,39 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
+typedef Fb2Run = ({String text, Map<String, String> style});
+
+Map<String, String> _fontProperties(String css) {
+  const allowed = {'font-weight', 'font-style'};
+  final result = <String, String>{};
+  for (final item in css.split(';')) {
+    final key = item.split(':').first.trim().toLowerCase();
+    if (allowed.contains(key) && item.contains(':')) {
+      result[key] = item.substring(item.indexOf(':') + 1).trim().toLowerCase();
+    }
+  }
+  return result;
+}
+
 /// Stores text and chapters. Each PDF entry represents one source page.
 /// (Текст книги и указатель глав. Для PDF каждый элемент списка соответствует одному исходному листу.)
 class BookText {
   final List<String> paragraphs;
   final Map<int, String> chapters;
   final bool pdf;
-  BookText(this.paragraphs, this.chapters, {this.pdf = false});
+  final int introLength;
+  final Set<int> fb2TitleParagraphs;
+  final Map<int, List<Fb2Run>> fb2Runs;
+  final Map<int, List<Uint8List>> imagesBefore;
+  BookText(
+    this.paragraphs,
+    this.chapters, {
+    this.pdf = false,
+    this.introLength = 0,
+    this.fb2TitleParagraphs = const {},
+    this.fb2Runs = const {},
+    this.imagesBefore = const {},
+  });
 }
 
 List<String> readBook(String path) => parseBook(path).paragraphs;
@@ -25,6 +52,10 @@ BookText parseBook(String path) {
   const limit = 32 * 1024 * 1024;
   if (file.lengthSync() > 128 * 1024 * 1024) throw const FormatException();
   final paragraphs = <String>[];
+  final images = <int, List<Uint8List>>{};
+  var introLength = 0;
+  final fb2TitleParagraphs = <int>{};
+  final fb2Runs = <int, List<Fb2Run>>{};
   void add(String text) {
     final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (clean.isNotEmpty) paragraphs.add(clean);
@@ -125,28 +156,134 @@ BookText parseBook(String path) {
     if (doc.rootElement.name.local != 'FictionBook') {
       throw const FormatException();
     }
+    final binaries = {
+      for (final e in doc.rootElement.childElements)
+        if (e.name.local == 'binary' && e.getAttribute('id') != null)
+          '#${e.getAttribute('id')}': e,
+    };
+    final decoded = <String, Uint8List?>{};
+    Uint8List? decode(String ref) {
+      final data = binaries[ref]?.innerText.replaceAll(RegExp(r'\s+'), '');
+      if (data == null || data.isEmpty) return null;
+      try {
+        return base64Decode(data);
+      } on FormatException {
+        return null;
+      }
+    }
+
+    final rules = <String, Map<String, String>>{};
+    for (final sheet in doc.rootElement.childElements.where(
+      (e) => e.name.local == 'stylesheet',
+    )) {
+      final css = sheet.innerText.replaceAll(
+        RegExp(r'/\*.*?\*/', dotAll: true),
+        '',
+      );
+      for (final match in RegExp(r'([^{}]+)\{([^{}]*)\}').allMatches(css)) {
+        final properties = _fontProperties(match[2]!);
+        for (final selector in match[1]!.split(',')) {
+          (rules[selector.trim()] ??= {}).addAll(properties);
+        }
+      }
+    }
+
+    void flush(List<Fb2Run> runs) {
+      if (runs.isEmpty) return;
+      final last = runs.last;
+      runs.last = (text: last.text.trimRight(), style: last.style);
+      if (runs.last.text.isEmpty) runs.removeLast();
+      if (runs.isEmpty) return;
+      if (runs.any((r) => r.style.isNotEmpty)) {
+        fb2Runs[paragraphs.length] = List.of(runs);
+      }
+      paragraphs.add(runs.map((r) => r.text).join());
+      runs.clear();
+    }
+
+    final whitespace = RegExp(r'\s+');
+    void visit(
+      XmlElement node, [
+      List<Fb2Run>? buffer,
+      Map<String, String> inherited = const {},
+    ]) {
+      if (node.name.local == 'image') {
+        for (final attr in node.attributes.where(
+          (a) => a.name.local == 'href',
+        )) {
+          final ref = attr.value.trim();
+          final bytes = decoded.putIfAbsent(ref, () => decode(ref));
+          if (bytes == null) continue;
+          if (buffer != null) flush(buffer);
+          (images[paragraphs.length] ??= []).add(bytes);
+          break;
+        }
+        return;
+      }
+      final paragraph =
+          buffer == null &&
+          const {'p', 'v', 'subtitle', 'text-author'}.contains(node.name.local);
+      final start = paragraphs.length;
+      if (paragraph) buffer = [];
+      final tag = node.name.local;
+      final name = tag == 'style' ? node.getAttribute('name') : null;
+      final inline = node.getAttribute('style');
+      final style = <String, String>{
+        ...inherited,
+        if (tag == 'strong') 'font-weight': 'bold',
+        if (tag == 'emphasis') 'font-style': 'italic',
+        ...?rules[tag],
+        if (name != null) ...?rules['.$name'],
+        if (inline != null) ..._fontProperties(inline),
+      };
+      for (final child in node.children) {
+        if (child is XmlElement) {
+          visit(child, buffer, style);
+        } else if (buffer != null && (child is XmlText || child is XmlCDATA)) {
+          var text = child.value!.replaceAll(whitespace, ' ');
+          if (buffer.isEmpty || buffer.last.text.endsWith(' ')) {
+            text = text.trimLeft();
+          }
+          if (text.isNotEmpty) buffer.add((text: text, style: style));
+        }
+      }
+      if (paragraph) flush(buffer!);
+      if (node.name.local == 'title' && paragraphs.length > start) {
+        chapters[start] = paragraphs
+            .getRange(start, paragraphs.length)
+            .join(' ');
+        for (var i = start; i < paragraphs.length; i++) {
+          fb2TitleParagraphs.add(i);
+        }
+      }
+    }
+
+    final info = doc.rootElement.childElements
+        .where((e) => e.name.local == 'description')
+        .expand((e) => e.childElements)
+        .where((e) => e.name.local == 'title-info')
+        .firstOrNull;
+    if (info != null) {
+      final fields = info.childElements;
+      final cover = fields
+          .where((e) => e.name.local == 'coverpage')
+          .firstOrNull;
+      if (cover != null) visit(cover);
+      final annotation = fields
+          .where((e) => e.name.local == 'annotation')
+          .firstOrNull;
+      if (annotation != null && annotation.innerText.trim().isNotEmpty) {
+        chapters[0] = 'Аннотация';
+        add('Аннотация');
+        visit(annotation);
+        if (paragraphs.length == 1) add(annotation.innerText);
+        introLength = paragraphs.length;
+      }
+    }
     for (final body in doc.rootElement.childElements.where(
       (e) => e.name.local == 'body',
     )) {
-      for (final node in body.descendants.whereType<XmlElement>()) {
-        if (const {
-          'p',
-          'v',
-          'subtitle',
-          'text-author',
-        }.contains(node.name.local)) {
-          final parent = node.parentElement;
-          if (parent?.name.local == 'title' &&
-              parent!.childElements.first == node) {
-            final title = parent.childElements
-                .map((e) => e.innerText.trim())
-                .join(' ')
-                .trim();
-            if (title.isNotEmpty) chapters[paragraphs.length] = title;
-          }
-          add(node.innerText);
-        }
-      }
+      visit(body);
     }
   } else {
     final zip = ZipDecoder().decodeBytes(file.readAsBytesSync());
@@ -227,9 +364,16 @@ BookText parseBook(String path) {
       markup(extract(name), name, labels);
     }
   }
-  if (paragraphs.isEmpty) throw const FormatException();
+  if (paragraphs.isEmpty && images.isEmpty) throw const FormatException();
   chapters.removeWhere((index, _) => index >= paragraphs.length);
-  return BookText(paragraphs, chapters);
+  return BookText(
+    paragraphs,
+    chapters,
+    imagesBefore: images,
+    introLength: introLength,
+    fb2TitleParagraphs: fb2TitleParagraphs,
+    fb2Runs: fb2Runs,
+  );
 }
 
 BookText parseWordXml(List<int> bytes) {

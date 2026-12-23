@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'book_text.dart';
 import 'pagination.dart';
-import 'page_turn.dart';
 import 'pdf_view.dart';
 
 const _books = MethodChannel('books');
@@ -378,12 +377,7 @@ class _Pages extends StatefulWidget {
 
 /// Handles navigation, return after a jump and position saving.
 /// (Управляет навигацией, возвратом после скачка и сохранением позиции в книге.)
-class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
-  late final turn = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 420),
-  );
-  int? outgoing;
+class _PagesState extends State<_Pages> {
   final images = <int, Future<Uint8List?>>{};
   Layout? layout;
   late int count, current;
@@ -423,7 +417,8 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
         layout = l;
         count = l.pages.length;
         for (final e in data.chapters.entries) {
-          chapters.add((l.locate((e.key, 0)), e.value));
+          final offset = e.key == 0 ? data.imagesBefore[0]?.length ?? 0 : 0;
+          chapters.add((l.locate((e.key, offset)), e.value));
         }
         chapters.sort((a, b) => a.$1.compareTo(b.$1));
       } else {
@@ -437,34 +432,41 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
     if (mounted) setState(() {});
   }
 
-  int locate(Place p) => layout?.locate(p) ?? p.$1.clamp(0, count - 1);
-  Place at(int index) => layout?.place(index) ?? (index, 0);
+  // Keep body bookmarks stable when FB2 metadata adds introductory paragraphs.
+  int locate(Place p) {
+    final l = layout;
+    if (l == null) return p.$1.clamp(0, count - 1);
+    if (p == (0, 0)) return 0;
+    final intro = l.book.introLength;
+    return l.locate((p.$1 < 0 ? -p.$1 - 1 : p.$1 + intro, p.$2));
+  }
+
+  Place at(int index) {
+    final l = layout;
+    if (l == null) return (index, 0);
+    final (paragraph, offset) = l.place(index);
+    final intro = l.book.introLength;
+    if (intro == 0) return (paragraph, offset);
+    if (paragraph < intro) return (-paragraph - 1, offset);
+    if (paragraph == intro && offset == 0) return (-intro - 1, 0);
+    return (paragraph - intro, offset);
+  }
+
   @override
   void dispose() {
-    turn.dispose();
     controller?.dispose();
     super.dispose();
   }
 
-  void stopTurn() {
-    if (outgoing == null) return;
-    turn.stop();
-    setState(() => outgoing = null);
-  }
-
-  void go(
-    int index, {
-    bool jump = false,
-    bool undo = false,
-    bool paper = false,
-  }) {
-    stopTurn();
+  void go(int index, {bool jump = false, bool undo = false}) {
     if (index == current && !undo) return;
-    if (paper) {
-      outgoing = current;
-      turn.forward(from: 0).whenComplete(() {
-        if (mounted) setState(() => outgoing = null);
-      });
+    if (!jump && !undo) {
+      controller!.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+      return;
     }
     if (jump) widget.owner.previous = widget.owner.point;
     final target = undo ? widget.owner.previous! : at(index);
@@ -480,9 +482,7 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
   Widget sheet(BuildContext context, int index) {
     final l = layout;
     if (l == null) {
-      images.removeWhere(
-        (key, _) => (key - current).abs() > 1 && key != outgoing,
-      );
+      images.removeWhere((key, _) => (key - current).abs() > 1);
       final image = images.putIfAbsent(
         index,
         () => _books.invokeMethod<Uint8List>('page', {
@@ -509,10 +509,30 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
       child: Semantics(
         label: l.pages[index]
             .map(
-              (p) => l.book.paragraphs[p.paragraph].substring(p.start, p.end),
+              (p) => p.image != null
+                  ? "Иллюстрация"
+                  : l.book.paragraphs[p.paragraph].substring(p.start, p.end),
             )
             .join(' '),
-        child: CustomPaint(size: widget.size, painter: SheetPainter(l, index)),
+        child: Stack(
+          children: [
+            CustomPaint(size: widget.size, painter: SheetPainter(l, index)),
+            for (final part in l.pages[index])
+              if (part.image != null)
+                Positioned(
+                  top: part.top,
+                  left: 0,
+                  right: 0,
+                  height: part.height,
+                  child: Image.memory(
+                    part.image!,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) =>
+                        const Text('Не удалось показать иллюстрацию'),
+                  ),
+                ),
+          ],
+        ),
       ),
     );
   }
@@ -591,12 +611,11 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
                       if (fraction >= 1 / 3 && fraction <= 2 / 3) {
                         widget.owner.toggleBars();
                       } else if (fraction < 1 / 3 && current > 0) {
-                        go(current - 1, paper: true);
+                        go(current - 1);
                       } else if (fraction > 2 / 3 && current < last) {
-                        go(current + 1, paper: true);
+                        go(current + 1);
                       }
                     },
-                    onTapDown: (_) => stopTurn(),
                     child: PageView.builder(
                       controller: controller,
                       physics: zoomed
@@ -615,19 +634,6 @@ class _PagesState extends State<_Pages> with SingleTickerProviderStateMixin {
                       itemBuilder: sheet,
                     ),
                   ),
-                  if (outgoing != null)
-                    IgnorePointer(
-                      child: ExcludeSemantics(
-                        child: PageTurn(
-                          animation: turn,
-                          forward: outgoing! < current,
-                          child: ColoredBox(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            child: sheet(context, outgoing!),
-                          ),
-                        ),
-                      ),
-                    ),
                   if (preview != null)
                     Positioned(
                       left: 16,
