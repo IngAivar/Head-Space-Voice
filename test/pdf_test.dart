@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:headspace_voice/pdf_view.dart';
+import 'package:headspace_voice/pagination.dart';
 import 'package:headspace_voice/reader.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +17,8 @@ void main() {
   final png = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   );
+  final quotes = <String>[];
+  final actions = <MethodCall>[];
   var saved = '4:0';
   var detailed = 0;
   var scan = false;
@@ -30,6 +33,16 @@ void main() {
       call,
     ) async {
       switch (call.method) {
+        case 'quotes':
+          return quotes;
+        case 'addQuote':
+          expect(call.arguments['id'], 'a');
+          quotes.add(call.arguments['text']);
+          return null;
+        case 'translate':
+        case 'dictionary':
+          actions.add(call);
+          return null;
         case 'open':
           return 10;
         case 'position':
@@ -119,6 +132,72 @@ void main() {
     await choose('PDF без полей', 'Текст книги');
     expect(find.text(location), findsOneWidget);
     expect(saved, anchor);
+  });
+
+  testWidgets('Выделение и действия над текстом PDF', (tester) async {
+    scan = false;
+    await start(tester);
+    await tester.tap(find.byTooltip('Вид документа'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Текст книги'),
+    );
+    await tester.pumpAndSettle();
+    final sheet = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is SheetPainter,
+    );
+    final painter =
+        tester.widget<CustomPaint>(sheet.first).painter as SheetPainter;
+    final fragment = painter.layout.pages[painter.page].first;
+    final paragraph = painter.layout.painter(fragment.paragraph);
+    final origin =
+        tester.getTopLeft(sheet.first) +
+        Offset(0, fragment.top - fragment.skip);
+    Offset spot(int index) =>
+        origin +
+        paragraph
+            .getBoxesForSelection(
+              TextSelection(baseOffset: index, extentOffset: index + 1),
+            )
+            .first
+            .toRect()
+            .center;
+    final first = spot(1);
+    final last = spot(8);
+    paragraph.dispose();
+    Future<void> select(String label) async {
+      final drag = await tester.startGesture(first);
+      await tester.pump(const Duration(milliseconds: 650));
+      await drag.moveTo(last);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Копировать'), findsOneWidget);
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await select('Перевод');
+    await select('Словарь');
+    expect(actions.map((a) => a.method), ['translate', 'dictionary']);
+    for (final a in actions) {
+      expect(a.arguments['text'], 'Лист 5 Книга');
+    }
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    await select('Копировать');
+    expect(copied, 'Лист 5 Книга');
+    await select('Цитата');
+    expect(quotes, ['Лист 5 Книга']);
+    await tester.tap(find.text('PDF'));
+    await tester.pumpAndSettle();
+    expect(find.text('Цитаты'), findsOneWidget);
+    expect(find.text('Лист 5 Книга'), findsOneWidget);
   });
 
   testWidgets('Scan keeps the original open', (tester) async {

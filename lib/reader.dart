@@ -6,6 +6,8 @@ import 'book_text.dart';
 import 'pagination.dart';
 import 'pdf_view.dart';
 
+part 'reader_selection.dart';
+
 const _books = MethodChannel('books');
 
 /// Opens a library entry by its unique copy ID.
@@ -14,7 +16,14 @@ class Reader extends StatefulWidget {
   final String id;
   final String title;
   final String? format;
-  const Reader({super.key, required this.id, required this.title, this.format});
+  final Map<String, String> edits;
+  const Reader({
+    this.edits = const {},
+    super.key,
+    required this.id,
+    required this.title,
+    this.format,
+  });
   @override
   State<Reader> createState() => _ReaderState();
 }
@@ -25,6 +34,36 @@ class _ReaderState extends State<Reader> {
   late final content = open();
   Place point = (0, 0);
   Place? previous;
+  final toolbar = ValueNotifier<({_PagesState pages, int index, Place? mark})?>(
+    null,
+  );
+  final bookmarks = <Place>{};
+
+  Future<void> changeBookmark(Place place) async {
+    final adding = !bookmarks.contains(place);
+    void update(bool add) {
+      if (add) {
+        bookmarks.add(place);
+      } else {
+        bookmarks.remove(place);
+      }
+    }
+
+    setState(() => update(adding));
+    try {
+      await _books.invokeListMethod<String>('bookmarks', {
+        'id': widget.id,
+        'points': [for (final (p, offset) in bookmarks) '$p:$offset'],
+      });
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() => update(!adding));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось сохранить закладки')),
+      );
+    }
+  }
+
   bool hidden = false;
   bool brightnessChanged = false;
   bool imageBook = false;
@@ -133,6 +172,7 @@ class _ReaderState extends State<Reader> {
 
   @override
   void dispose() {
+    toolbar.dispose();
     if (brightnessChanged) _books.invokeMethod<void>('brightness');
     if (hidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
@@ -140,6 +180,18 @@ class _ReaderState extends State<Reader> {
 
   Future<Object> open() async {
     final result = await _books.invokeMethod<Object>('open', {'id': widget.id});
+    final marks = await _books.invokeListMethod<String>('bookmarks', {
+      'id': widget.id,
+    });
+    for (final mark in marks ?? const <String>[]) {
+      final parts = mark.split(':');
+      if (parts.length != 2) continue;
+      final paragraph = int.tryParse(parts.first);
+      final offset = int.tryParse(parts.last);
+      if (paragraph != null && offset != null && offset >= 0) {
+        bookmarks.add((paragraph, offset));
+      }
+    }
     final saved = await _books.invokeMethod<String>('position', {
       'id': widget.id,
     });
@@ -165,7 +217,9 @@ class _ReaderState extends State<Reader> {
       'Полное название': widget.title,
       ...metadata,
       if (widget.format != null) 'Формат': widget.format!,
+      ...widget.edits,
     };
+    fields.removeWhere((_, v) => v.isEmpty);
     final annotation = fields.remove('Аннотация');
     if (annotation != null) fields['Аннотация'] = annotation;
     showModalBottomSheet<void>(
@@ -215,6 +269,7 @@ class _ReaderState extends State<Reader> {
                   ),
                 ),
               ],
+              BookQuotes(id: widget.id),
             ],
           ),
         ),
@@ -266,15 +321,11 @@ class _ReaderState extends State<Reader> {
                     child: InkWell(
                       onTap: explainPdfFont,
                       child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 18),
+                        padding: EdgeInsets.symmetric(horizontal: 9),
                         child: Center(
                           child: Text(
                             'Aa',
-                            style: TextStyle(
-                              fontSize: 21,
-                              fontFamily: 'serif',
-                              color: Colors.grey,
-                            ),
+                            style: TextStyle(fontSize: 19, color: Colors.grey),
                           ),
                         ),
                       ),
@@ -314,20 +365,75 @@ class _ReaderState extends State<Reader> {
                         ),
                     ],
                     child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 18),
+                      padding: EdgeInsets.symmetric(horizontal: 9),
                       child: Center(
                         child: Text(
                           'Aa',
-                          style: TextStyle(
-                            fontSize: 21,
-                            fontFamily: 'serif',
-                            color: _clay,
-                          ),
+                          style: TextStyle(fontSize: 19, color: _ink),
                         ),
                       ),
                     ),
                   ),
+                if (snapshot.hasData)
+                  ValueListenableBuilder(
+                    valueListenable: toolbar,
+                    builder: (context, state, _) {
+                      final pages = state?.pages;
+                      final ready =
+                          pages != null &&
+                          pages.mounted &&
+                          pages.preview == null;
+                      final mark = state?.mark;
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 38,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              tooltip: mark == null
+                                  ? 'Добавить закладку'
+                                  : 'Убрать закладку',
+                              icon: Icon(
+                                mark == null
+                                    ? Icons.bookmark_border
+                                    : Icons.bookmark,
+                                color: mark == null ? _ink : _clay,
+                              ),
+                              onPressed: ready
+                                  ? () => changeBookmark(
+                                      mark ?? pages.at(pages.current),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                          SizedBox(
+                            width: 38,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Поиск по книге',
+                              icon: const Icon(Icons.search),
+                              onPressed: ready && pages.layout != null
+                                  ? pages.search
+                                  : null,
+                            ),
+                          ),
+                          SizedBox(
+                            width: 38,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Закладки',
+                              icon: const Icon(Icons.more_vert),
+                              onPressed: ready ? pages.showBookmarks : null,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
               ],
+              leadingWidth: 42,
+              titleSpacing: 0,
               backgroundColor: _panelColor,
               shape: const Border(bottom: _panelLine),
               foregroundColor: const Color(0xff492f24),
@@ -342,7 +448,10 @@ class _ReaderState extends State<Reader> {
                       widget.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontFamily: 'serif', fontSize: 20),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
                 ),
@@ -572,7 +681,7 @@ class _PagesState extends State<_Pages> {
     onPointerCancel: finishSwipe,
     onPointerMove: (event) {
       final start = brightnessStart;
-      if (start == null || zoomed) return;
+      if (start == null || zoomed || selection != null) return;
       final offset = event.position - start;
       if (!adjusting) {
         if (offset.distance < 18) return;
@@ -647,6 +756,10 @@ class _PagesState extends State<_Pages> {
     final l = layout;
     if (l == null) return (index, 0);
     final (paragraph, offset) = l.place(index);
+    return textPlace(l, paragraph, offset);
+  }
+
+  Place textPlace(Layout l, int paragraph, int offset) {
     final intro = l.book.introLength;
     if (intro == 0) return (paragraph, offset);
     if (paragraph < intro) return (-paragraph - 1, offset);
@@ -662,6 +775,7 @@ class _PagesState extends State<_Pages> {
   }
 
   void previewPage(int index) {
+    selection = null;
     if (preview == index) return;
     // Keep current and the saved position unchanged until the drag ends.
     setState(() {
@@ -677,8 +791,14 @@ class _PagesState extends State<_Pages> {
     setState(() => preview = null);
   }
 
-  void go(int index, {bool jump = false, bool undo = false}) {
-    if (index == current && !undo) return;
+  void go(
+    int index, {
+    bool jump = false,
+    bool undo = false,
+    Place? destination,
+  }) {
+    selection = null;
+    if (index == current && !undo && destination == null) return;
     if (!jump && !undo) {
       controller!.animateToPage(
         index,
@@ -688,7 +808,7 @@ class _PagesState extends State<_Pages> {
       return;
     }
     if (jump) widget.owner.previous = widget.owner.point;
-    final target = undo ? widget.owner.previous! : at(index);
+    final target = undo ? widget.owner.previous! : destination ?? at(index);
     if (undo) widget.owner.previous = null;
     setState(() {
       current = index;
@@ -756,6 +876,326 @@ class _PagesState extends State<_Pages> {
     );
   }
 
+  _PageSelection? selection;
+  Offset dragOffset = Offset.zero;
+
+  void selectWord(LongPressStartDetails details, double width) {
+    final l = layout;
+    if (l == null || preview != null) return;
+    final range = _PageSelection(l, current, (width - widget.size.width) / 2);
+    final word = range.wordAt(details.localPosition);
+    if (word == null) return;
+    brightnessStart = null;
+    range.anchor = word;
+    range.extend(word);
+    setState(() => selection = range);
+  }
+
+  void extendSelection(Offset position) {
+    final range = selection;
+    if (range == null) return;
+    final word = range.wordAt(position);
+    if (word != null && word != range.focus) setState(() => range.extend(word));
+  }
+
+  Future<void> performAction(String action) async {
+    final selected = selection;
+    if (selected == null) return;
+    final text = selected.text;
+    final (paragraph, offset) = selected.point;
+    final point = textPlace(selected.layout, paragraph, offset);
+    setState(() => selection = null);
+    try {
+      switch (action) {
+        case 'bookmark':
+          await widget.owner.changeBookmark(point);
+        case 'copy':
+          await Clipboard.setData(ClipboardData(text: text));
+        default:
+          await _books.invokeMethod<void>(action, {
+            'id': widget.owner.widget.id,
+            'text': text,
+          });
+      }
+      if (mounted && action == 'addQuote') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Цитата сохранена'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message ?? 'Не удалось выполнить действие')),
+        );
+      }
+    }
+  }
+
+  Widget handle(_PageSelection range, bool start) {
+    final rect = start ? range.boxes.first : range.boxes.last;
+    final x = start ? rect.left : rect.right;
+    return Positioned(
+      left: x - 16,
+      top: rect.bottom - 8,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (_) {
+          final moving = start ? range.first : range.last;
+          range.anchor = start ? range.last : range.first;
+          range.focus = moving;
+          dragOffset = Offset(x, rect.center.dy);
+        },
+        onPanUpdate: (d) {
+          dragOffset += d.delta;
+          extendSelection(dragOffset);
+        },
+        child: const SizedBox.square(
+          dimension: 32,
+          child: Center(
+            child: DecoratedBox(
+              decoration: BoxDecoration(shape: BoxShape.circle, color: _clay),
+              child: SizedBox.square(dimension: 13),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget selectionMenu(_PageSelection range, double height) {
+    final top = range.boxes.first.top;
+    final bottom = range.boxes.last.bottom;
+    final (p, o) = range.point;
+    final marked = widget.owner.bookmarks.contains(
+      textPlace(range.layout, p, o),
+    );
+    return Positioned(
+      left: 5,
+      right: 5,
+      top: (top >= 50 ? top - 49 : bottom + 21).clamp(
+        0.0,
+        (height - 44).clamp(0.0, height),
+      ),
+      child: Center(
+        child: Material(
+          color: const Color(0xfffffbf3),
+          elevation: 5,
+          borderRadius: BorderRadius.circular(10),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: IntrinsicHeight(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final (action, label) in [
+                    ('copy', 'Копировать'),
+                    ('translate', 'Перевод'),
+                    ('dictionary', 'Словарь'),
+                    ('addQuote', 'Цитата'),
+                  ]) ...[
+                    InkWell(
+                      onTap: () => performAction(action),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 13,
+                        ),
+                        child: Text(
+                          label,
+                          style: const TextStyle(fontSize: 14, color: _ink),
+                        ),
+                      ),
+                    ),
+                    const VerticalDivider(width: 1, indent: 10, endIndent: 10),
+                  ],
+                  IconButton(
+                    tooltip: marked ? 'Убрать закладку' : 'Добавить закладку',
+                    icon: Icon(
+                      marked ? Icons.bookmark : Icons.bookmark_border,
+                      color: _clay,
+                      size: 19,
+                    ),
+                    onPressed: () => performAction('bookmark'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> search() async {
+    final l = layout;
+    if (l == null) return;
+    String query = '';
+    final target = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xfffff8ef),
+        title: const Text('Поиск по книге'),
+        content: StatefulBuilder(
+          builder: (context, refresh) {
+            final hits = <int>[];
+            if (query.isNotEmpty) {
+              for (int i = 0; i < l.pages.length; i++) {
+                if (l.pages[i].any(
+                  (p) =>
+                      p.image == null &&
+                      l.book.paragraphs[p.paragraph]
+                          .substring(p.start, p.end)
+                          .toLowerCase()
+                          .contains(query),
+                )) {
+                  hits.add(i);
+                }
+              }
+            }
+            return SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Введите текст',
+                    ),
+                    onChanged: (v) =>
+                        refresh(() => query = v.trim().toLowerCase()),
+                  ),
+                  if (query.isNotEmpty && hits.isEmpty)
+                    const Text('Ничего не найдено'),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: hits.length,
+                      itemBuilder: (context, i) {
+                        final page = hits[i];
+                        return ListTile(
+                          title: Text('Страница ${page + 1}'),
+                          onTap: () => Navigator.pop(context, page),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    if (mounted && target != null) go(target, jump: true);
+  }
+
+  String excerpt(int page, Place place) {
+    final l = layout;
+    if (l != null) {
+      final paragraph = place.$1 < 0
+          ? -place.$1 - 1
+          : place.$1 + l.book.introLength;
+      final start =
+          place.$2 - (paragraph == 0 ? l.book.imagesBefore[0]?.length ?? 0 : 0);
+      if (paragraph < l.book.paragraphs.length &&
+          start >= 0 &&
+          start < l.book.paragraphs[paragraph].length) {
+        return l.book.paragraphs[paragraph].substring(start).trim();
+      }
+      for (final fragment in l.pages[page]) {
+        if (fragment.image != null) continue;
+        final paragraph = l.book.paragraphs[fragment.paragraph];
+        final text = paragraph.substring(fragment.start, fragment.end).trim();
+        if (text.isNotEmpty) return text;
+      }
+    }
+    return '';
+  }
+
+  Future<void> showBookmarks() async {
+    final owner = widget.owner;
+    final destination = await showModalBottomSheet<Place>(
+      context: context,
+      backgroundColor: const Color(0xfffff8ef),
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: StatefulBuilder(
+          builder: (context, refresh) {
+            final entries = [
+              for (final place in owner.bookmarks) (locate(place), place),
+            ]..sort((a, b) => a.$1.compareTo(b.$1));
+            return Column(
+              children: [
+                const Text(
+                  'Закладки',
+                  style: TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 22,
+                    color: _ink,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: entries.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Пока нет закладок',
+                            style: TextStyle(color: _ink),
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: entries.length,
+                          itemBuilder: (context, index) {
+                            final (page, place) = entries[index];
+                            final text = excerpt(page, place);
+                            return ListTile(
+                              leading: const Icon(Icons.bookmark, color: _clay),
+                              title: Text(
+                                'Страница ${page + 1}',
+                                style: const TextStyle(
+                                  fontFamily: 'serif',
+                                  fontSize: 17,
+                                  color: _ink,
+                                ),
+                              ),
+                              subtitle: text.isEmpty
+                                  ? null
+                                  : Text(
+                                      text,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                              trailing: IconButton(
+                                tooltip: 'Удалить закладку',
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: _clay,
+                                ),
+                                onPressed: () async {
+                                  await owner.changeBookmark(place);
+                                  if (context.mounted) refresh(() {});
+                                },
+                              ),
+                              onTap: () => Navigator.pop(context, place),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (mounted && destination != null) {
+      go(locate(destination), jump: true, destination: destination);
+    }
+  }
+
   Future<void> contents() async {
     final index = await showModalBottomSheet<int>(
       context: context,
@@ -809,6 +1249,14 @@ class _PagesState extends State<_Pages> {
       return const Center(child: CircularProgressIndicator());
     }
     final shown = preview ?? current;
+    final mark = widget.owner.bookmarks
+        .where((p) => locate(p) == shown)
+        .firstOrNull;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.owner.toolbar.value = (pages: this, index: shown, mark: mark);
+      }
+    });
     final last = count - 1;
     final previous = widget.owner.previous;
     return Column(
@@ -825,8 +1273,14 @@ class _PagesState extends State<_Pages> {
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       excludeFromSemantics: true,
-                      onLongPress: () {},
+                      onLongPressMoveUpdate: (d) =>
+                          extendSelection(d.localPosition),
+                      onLongPressStart: (d) => selectWord(d, bounds.maxWidth),
                       onTapUp: (tap) {
+                        if (selection != null) {
+                          setState(() => selection = null);
+                          return;
+                        }
                         final fraction = tap.localPosition.dx / bounds.maxWidth;
                         if (fraction >= 1 / 3 && fraction <= 2 / 3) {
                           widget.owner.toggleBars();
@@ -845,6 +1299,7 @@ class _PagesState extends State<_Pages> {
                         onPageChanged: (index) {
                           if (preview == null && index != current) {
                             setState(() {
+                              selection = null;
                               current = index;
                               zoomed = false;
                             });
@@ -854,6 +1309,27 @@ class _PagesState extends State<_Pages> {
                         itemBuilder: sheet,
                       ),
                     ),
+                    if (mark != null)
+                      const Positioned(
+                        top: -5,
+                        right: 1,
+                        child: IgnorePointer(
+                          child: Icon(Icons.bookmark, color: _clay, size: 24),
+                        ),
+                      ),
+                    if (selection case final selected?
+                        when selected.boxes.isNotEmpty) ...[
+                      for (final rect in selected.boxes)
+                        Positioned.fromRect(
+                          rect: rect,
+                          child: const IgnorePointer(
+                            child: ColoredBox(color: Color(0x55efba43)),
+                          ),
+                        ),
+                      handle(selected, true),
+                      handle(selected, false),
+                      selectionMenu(selected, bounds.maxHeight),
+                    ],
                     brightnessIndicator(),
                     if (preview != null)
                       Positioned(

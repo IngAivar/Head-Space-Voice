@@ -48,7 +48,10 @@ class BookText {
 
 List<String> readBook(String path) => parseBook(path).paragraphs;
 
-BookText parseBook(String path) {
+Map<String, String> readDetails(String path) =>
+    parseBook(path, metadataOnly: true).details;
+
+BookText parseBook(String path, {bool metadataOnly = false}) {
   final details = <String, String>{};
   final chapters = <int, String>{};
   final file = File(path);
@@ -316,6 +319,7 @@ BookText parseBook(String path) {
         details['Аннотация'] = paragraphs.skip(1).join('\n\n');
       }
     }
+    if (metadataOnly) return BookText([], {}, details: details);
     for (final body in doc.rootElement.childElements.where(
       (e) => e.name.local == 'body',
     )) {
@@ -381,6 +385,7 @@ BookText parseBook(String path) {
             : description,
       });
     }
+    if (metadataOnly) return BookText([], {}, details: details);
     final elements = package.descendants.whereType<XmlElement>();
     final items = {
       for (final item in elements.where((e) => e.name.local == 'item'))

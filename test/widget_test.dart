@@ -23,10 +23,63 @@ void main() {
     await tester.tap(find.byIcon(Icons.book_outlined));
     await tester.pumpAndSettle();
     expect(find.text('О книге'), findsOneWidget);
-    expect(find.byIcon(Icons.book_outlined), findsNWidgets(2));
-    await tester.tap(find.text('Закрыть'));
+    expect(find.text('Читать'), findsOneWidget);
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.book_outlined), findsOneWidget);
+  });
+  testWidgets('Импорт сохраняет правки только после подтверждения', (
+    tester,
+  ) async {
+    final saved = <String, String>{};
+    int discarded = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        switch (call.method) {
+          case 'list':
+            return saved.isEmpty ? <String>[] : ['id/Книга.txt'];
+          case 'descriptions':
+            return saved;
+          case 'add':
+            return {
+              'path': '/draft.txt',
+              'name': 'Книга.txt',
+              'duplicate': false,
+            };
+          case 'discardImport':
+            discarded++;
+          case 'finishImport':
+            saved['id'] = call.arguments['json'];
+        }
+        return null;
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Добавить книгу'));
+    await tap(find.byTooltip('Отмена'));
+    expect(discarded, 1);
+    expect(saved, isEmpty);
+    await tap(find.text('Добавить книгу'));
+    await tester.enterText(find.byType(TextFormField).first, ' ');
+    await tap(find.text('Сохранить'));
+    expect(find.text('Введите название'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, 'Новая книга');
+    expect(find.text('Неразобранное'), findsOneWidget);
+    expect(find.text('Художественная'), findsNothing);
+    expect(find.text('Профессиональное'), findsNothing);
+    await tap(find.text('Избранное'));
+    expect(saved, isEmpty);
+    await tap(find.text('Добавить в библиотеку'));
+    expect(saved['id'], contains('Избранное'));
+    expect(find.text('Новая книга'), findsOneWidget);
   });
   testWidgets('Копирование и удаление требуют подтверждения', (tester) async {
     final books = ['id/Детство.epub'];
@@ -37,9 +90,13 @@ void main() {
           case 'list':
             return books;
           case 'add':
-            return 'id';
-          case 'copy':
-            expect(call.arguments, 'id');
+            return {
+              'name': 'Детство (1).txt',
+              'path': '/draft.txt',
+              'duplicate': true,
+            };
+          case 'finishImport':
+            expect(call.arguments['path'], '/draft.txt');
             books.add('id-1/Детство (1).epub');
           case 'delete':
             expect(call.arguments, 'id-1');
@@ -56,9 +113,10 @@ void main() {
     }
 
     await tap(find.text('Добавить книгу'));
+    await tap(find.text('Сохранить'));
     await tap(find.text('Отмена'));
     expect(books, hasLength(1));
-    await tap(find.text('Добавить книгу'));
+    await tap(find.text('Сохранить'));
     await tap(find.text('Добавить копию'));
     expect(find.text('Детство (1)'), findsOneWidget);
     await tap(find.byTooltip('Удалить книгу').last);
@@ -69,11 +127,74 @@ void main() {
     expect(books, ['id/Детство.epub']);
     expect(find.text('Детство (1)'), findsNothing);
   });
+  testWidgets('Правки сохраняются только для выбранной копии', (tester) async {
+    final saved = <String, String>{};
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        switch (call.method) {
+          case 'list':
+            return ['id/Том.txt', 'id-1/Том (1).txt'];
+          case 'position':
+            return '1:2';
+          case 'descriptions':
+            return saved;
+          case 'saveDescription':
+            saved[call.arguments['id']] = call.arguments['json'];
+        }
+        return null;
+      },
+    );
+    Future<void> tap(Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    await tap(find.text('Том'));
+    expect(find.text('Продолжить'), findsOneWidget);
+    await tap(find.byTooltip('Изменить'));
+    await tester.enterText(find.byType(TextFormField).first, 'Черновик');
+    await tap(find.byTooltip('Отмена'));
+    expect(saved, isEmpty);
+    await tap(find.byTooltip('Изменить'));
+    await tester.enterText(find.byType(TextFormField).first, 'Роман');
+    await tester.enterText(find.byType(TextFormField).at(1), 'Автор книги');
+    await tap(find.text('Сохранить'));
+    expect(find.text('Автор книги'), findsOneWidget);
+    expect(saved.keys, ['id']);
+    saved['id-1'] = '{"Полка":"Фантастика"}';
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    expect(find.text('Том (1)'), findsOneWidget);
+    await tap(find.text('Роман'));
+    expect(find.text('Автор книги'), findsOneWidget);
+    final picker = find.byType(DropdownButtonFormField<String>);
+    expect(
+      tester.getTopLeft(picker).dy,
+      greaterThan(tester.getBottomLeft(find.text('Автор книги')).dy),
+    );
+    await tap(picker);
+    await tap(find.text('Фантастика').last);
+    expect(saved['id'], contains('Фантастика'));
+    expect(saved['id'], contains('Автор книги'));
+    await tap(find.byTooltip('Изменить'));
+    await tester.ensureVisible(picker);
+    await tester.pumpAndSettle();
+    await tap(picker);
+    await tap(find.text('Избранное').last);
+    await tap(find.byTooltip('Отмена'));
+    expect(saved['id'], contains('Фантастика'));
+  });
   testWidgets('Ошибка чтения и возврат в библиотеку', (tester) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('books'),
       (call) async {
-        if (call.method == 'incoming') return null;
+        if (call.method == 'incoming' || call.method == 'descriptions') {
+          return null;
+        }
         if (call.method == 'list') return ['id/Тест.pdf'];
         throw PlatformException(code: 'open');
       },
@@ -81,6 +202,8 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Library()));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Тест'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Читать'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Не удалось открыть книгу'), findsOneWidget);
     await tester.tap(find.byType(BackButton));

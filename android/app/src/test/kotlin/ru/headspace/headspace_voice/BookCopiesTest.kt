@@ -6,8 +6,23 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+/**
+ * Checks import destinations and numbering for duplicate books.
+ * (Проверяет пути импорта и нумерацию копий книги.)
+ */
 class BookCopiesTest {
     @get:Rule val root = TemporaryFolder()
+
+    @Test
+    fun previewDoesNotCreateAnEntry() {
+        val copies = BookCopies(root.root)
+        assertEquals(File(root.root, "book/First.fb2"), copies.nextFile("book", "First.fb2"))
+        assertEquals(0, copies.editions("book").size)
+        seed()
+        remove(2)
+        assertEquals(File(root.root, "book-2/HSV тест (2).fb2"), copies.nextFile("book", "Other.fb2"))
+        assertEquals(3, copies.editions("book").size)
+    }
 
     private fun seed() {
         root.newFolder("book").resolve("HSV тест.fb2").writeText("original")

@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'book_text.dart';
+
 import 'package:flutter/foundation.dart' show compute;
 
 import 'cover.dart';
@@ -5,6 +9,9 @@ import 'reader.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+
+part 'book_details.dart';
+part 'add_book.dart';
 
 const clay = Color(0xffaa5035);
 const ink = Color(0xff492f24);
@@ -37,10 +44,21 @@ class _LibraryState extends State<Library> {
   bool busy = true;
 
   Future<Uint8List?> coverFor(String id, String format) async {
+    if (descriptions[id]?['_cover'] == 'yes') {
+      return channel.invokeMethod<Uint8List>('customCover', id);
+    }
     if (format != 'FB2' && format != 'EPUB') return null;
     final path = await channel.invokeMethod<String>('open', {'id': id});
     return path == null ? null : compute(readCover, path);
   }
+
+  final descriptions = <String, Map<String, String>>{};
+  Set<String> get shelves => {
+    'Неразобранное',
+    'Избранное',
+    for (final data in descriptions.values)
+      if (data['Полка']?.trim().isNotEmpty == true) data['Полка']!,
+  };
 
   final covers = <String, Future<Uint8List?>>{};
   Future<void> coverQueue = Future.value();
@@ -89,40 +107,6 @@ class _LibraryState extends State<Library> {
     );
   }
 
-  void showInfo(Future<Uint8List?> cover, String title, String format) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xfffff8ef),
-        scrollable: true,
-        title: const Text('О книге'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(width: 168, height: 240, child: coverImage(cover)),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontFamily: 'serif',
-                fontSize: 20,
-                color: ink,
-              ),
-            ),
-            Text(format, style: const TextStyle(color: clay)),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть'),
-          ),
-        ],
-      ),
-    );
-  }
-
   bool failed = false;
 
   @override
@@ -153,7 +137,8 @@ class _LibraryState extends State<Library> {
         MaterialPageRoute<void>(
           builder: (_) => Reader(
             id: id,
-            title: title,
+            title: descriptions[id]?['Полное название'] ?? title,
+            edits: {...?descriptions[id]}..remove('_cover'),
             format: entry.split('.').last.toUpperCase(),
           ),
         ),
@@ -180,33 +165,29 @@ class _LibraryState extends State<Library> {
         await channel.invokeMethod<void>('delete', deleteId);
       }
       if (add) {
-        final hash = await channel.invokeMethod<String>('add');
-        if (hash != null && mounted) {
-          final confirmed = await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              backgroundColor: const Color(0xfffff8ef),
-              insetPadding: const EdgeInsets.symmetric(horizontal: 20),
-              content: const Text(
-                'Эта книга уже есть в библиотеке. Добавить её как дубликат?',
-                style: TextStyle(color: ink, fontSize: 16),
+        final file = await channel.invokeMapMethod<String, dynamic>('add');
+        if (file != null && mounted) {
+          try {
+            await Navigator.push<void>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AddBook(file: file, shelves: shelves),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Отмена'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Добавить копию'),
-                ),
-              ],
-            ),
-          );
-          if (confirmed == true) await channel.invokeMethod<void>('copy', hash);
+            );
+          } finally {
+            await channel.invokeMethod<void>('discardImport', file['path']);
+          }
         }
       }
       final names = await channel.invokeListMethod<String>('list');
+      final saved = await channel.invokeMapMethod<String, String>(
+        'descriptions',
+      );
+      descriptions.clear();
+      saved?.forEach((id, json) {
+        descriptions[id] = Map<String, String>.from(jsonDecode(json) as Map);
+      });
+      if (deleteId != null) covers.remove(deleteId);
       books = names ?? [];
       failed = false;
     } catch (error) {
@@ -293,6 +274,10 @@ class _LibraryState extends State<Library> {
                             final format = name
                                 .substring(dot + 1)
                                 .toUpperCase();
+                            final id = entry.split('/').first;
+                            final title =
+                                descriptions[id]?['Полное название'] ??
+                                name.substring(0, dot);
                             final cover = cachedCover(
                               entry.split('/').first,
                               format,
@@ -313,8 +298,23 @@ class _LibraryState extends State<Library> {
                                       : () => Navigator.push(
                                           context,
                                           MaterialPageRoute<void>(
-                                            builder: (_) => Reader(
-                                              id: entry.split('/').first,
+                                            builder: (_) => BookDetails(
+                                              shelves: shelves,
+                                              id: id,
+                                              cover: cover,
+                                              saved:
+                                                  descriptions[id] ?? const {},
+                                              onSaved: (fields, bytes) {
+                                                if (!mounted) return;
+                                                setState(() {
+                                                  descriptions[id] = fields;
+                                                  if (bytes != null) {
+                                                    covers[id] = Future.value(
+                                                      bytes,
+                                                    );
+                                                  }
+                                                });
+                                              },
                                               title: name.substring(0, dot),
                                               format: format,
                                             ),
@@ -327,33 +327,17 @@ class _LibraryState extends State<Library> {
                                   horizontalTitleGap: 4,
                                   title: Row(
                                     children: [
-                                      Tooltip(
-                                        message: 'О книге',
-                                        child: InkWell(
-                                          onTap: busy
-                                              ? null
-                                              : () => showInfo(
-                                                  cover,
-                                                  name.substring(0, dot),
-                                                  format,
-                                                ),
-                                          child: SizedBox(
-                                            width: 72,
-                                            height: 108,
-                                            child: Material(
-                                              elevation: 3,
-                                              shadowColor: const Color(
-                                                0x66492f24,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              clipBehavior: Clip.antiAlias,
-                                              child: coverImage(
-                                                cover,
-                                                small: true,
-                                              ),
-                                            ),
+                                      SizedBox(
+                                        width: 72,
+                                        height: 108,
+                                        child: Material(
+                                          elevation: 3,
+                                          shadowColor: const Color(0x66492f24),
+                                          borderRadius: BorderRadius.circular(
+                                            6,
                                           ),
+                                          clipBehavior: Clip.antiAlias,
+                                          child: coverImage(cover, small: true),
                                         ),
                                       ),
                                       const SizedBox(width: 12),
@@ -363,7 +347,7 @@ class _LibraryState extends State<Library> {
                                               CrossAxisAlignment.start,
                                           children: [
                                             Text(
-                                              name.substring(0, dot),
+                                              title,
                                               style: const TextStyle(
                                                 fontFamily: 'serif',
                                                 fontSize: 19,
@@ -372,7 +356,8 @@ class _LibraryState extends State<Library> {
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
-                                              format,
+                                              descriptions[id]?['Формат'] ??
+                                                  format,
                                               style: const TextStyle(
                                                 color: clay,
                                               ),
@@ -403,7 +388,7 @@ class _LibraryState extends State<Library> {
                                                     ),
                                                 scrollable: true,
                                                 content: Text(
-                                                  'Удалить «${name.substring(0, dot)}» из библиотеки? Исходный файл останется на устройстве.',
+                                                  'Удалить «$title» из библиотеки? Исходный файл останется на устройстве.',
                                                 ),
                                                 actions: [
                                                   TextButton(

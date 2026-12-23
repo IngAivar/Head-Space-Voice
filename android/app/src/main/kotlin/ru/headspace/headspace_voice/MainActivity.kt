@@ -37,11 +37,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        draft?.file?.delete()
         reader.shutdownNow()
         super.onDestroy()
     }
 
     private val positions by lazy { getSharedPreferences("reading", MODE_PRIVATE) }
+    private val descriptions by lazy { getSharedPreferences("descriptions", MODE_PRIVATE) }
+    private fun coverFile(id: String) = File(filesDir, "cover-$id.jpg")
     private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
@@ -111,6 +114,88 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(positions.getInt("fontSize", 18))
                 }
+                "descriptions" -> result.success(descriptions.all)
+                "saveDescription" -> {
+                    val id = checkNotNull(call.argument<String>("id"))
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    val json = checkNotNull(call.argument<String>("json"))
+                    val bytes = call.argument<ByteArray>("cover")
+                    reader.execute {
+                        try {
+                            check(File(library, id).isDirectory)
+                            if (bytes != null) {
+                                val temp = File.createTempFile("cover", ".tmp", filesDir)
+                                try {
+                                    temp.writeBytes(bytes)
+                                    check(temp.renameTo(coverFile(id)))
+                                } finally {
+                                    temp.delete()
+                                }
+                            }
+                            check(descriptions.edit().putString(id, json).commit())
+                            runOnUiThread { result.success(null) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("save", "Не удалось сохранить данные", null) }
+                        }
+                    }
+                }
+                "customCover" -> {
+                    val id = call.arguments as String
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    reader.execute {
+                        val bytes = runCatching { coverFile(id).readBytes() }.getOrNull()
+                        runOnUiThread { result.success(bytes) }
+                    }
+                }
+                "translate", "dictionary" -> try {
+                    val text = checkNotNull(call.argument<String>("text"))
+                    require(text.isNotBlank())
+                    val intent = if (call.method == "translate") {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        Intent.createChooser(share, "Перевести текст")
+                    } else {
+                        val url = Uri.parse("https://www.google.com/search").buildUpon()
+                            .appendQueryParameter("q", "define:\"$text\"").build()
+                        Intent(Intent.ACTION_VIEW, url)
+                    }
+                    startActivity(intent)
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("action", "Не удалось открыть приложение", null)
+                }
+                "quotes", "addQuote" -> try {
+                    val id = checkNotNull(call.argument<String>("id"))
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    val key = "quotes:$id"
+                    val quotes = org.json.JSONArray(positions.getString(key, "[]"))
+                    if (call.method == "addQuote") {
+                        val text = checkNotNull(call.argument<String>("text"))
+                        require(text.isNotBlank() && File(library, id).isDirectory)
+                        quotes.put(text)
+                        positions.edit().putString(key, quotes.toString()).apply()
+                        result.success(null)
+                    } else {
+                        result.success(List(quotes.length()) { quotes.getString(it) })
+                    }
+                } catch (_: Exception) {
+                    result.error("quotes", "Не удалось обработать цитаты", null)
+                }
+                "bookmarks" -> try {
+                    val id = checkNotNull(call.argument<String>("id"))
+                    require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                    val key = "bookmarks:$id"
+                    val points = call.argument<List<String>>("points")
+                    if (points != null) {
+                        check(File(library, id).isDirectory)
+                        positions.edit().putStringSet(key, points.toSet()).apply()
+                    }
+                    result.success(positions.getStringSet(key, emptySet())?.toList())
+                } catch (_: Exception) {
+                    result.error("bookmarks", "Не удалось обновить закладки", null)
+                }
                 "position", "save" -> try {
                     val id = checkNotNull(call.argument<String>("id"))
                     require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
@@ -154,29 +239,59 @@ class MainActivity : FlutterActivity() {
                     val book = checkNotNull(folder.listFiles()).single()
                     check(book.isFile && book.delete())
                     folder.delete()
-                    positions.edit().remove(id).apply()
+                    positions.edit().remove(id).remove("bookmarks:$id").remove("quotes:$id").apply()
+                    descriptions.edit().remove(id).apply()
+                    coverFile(id).delete()
                     result.success(null)
                 } catch (_: Exception) {
                     result.error("delete", "Не удалось удалить книгу", null)
                 }
-                "copy" -> {
-                    val hash = call.arguments as? String
-                    thread {
+                "discardImport" -> {
+                    if (draft?.file?.path == call.arguments) {
+                        draft?.file?.delete()
+                        draft = null
+                    }
+                    result.success(null)
+                }
+                "finishImport" -> {
+                    val path = call.argument<String>("path")
+                    val json = checkNotNull(call.argument<String>("json"))
+                    val cover = call.argument<ByteArray>("cover")
+                    reader.execute {
                         try {
-                            require(hash != null && hash.matches(Regex("[0-9a-f]{64}")))
-                            copies.copyBook(hash)
+                            synchronized(copies) {
+                                val item = checkNotNull(draft)
+                                check(item.file.path == path && item.file.exists())
+                                val target = copies.nextFile(item.hash, item.name)
+                                check(target == item.target)
+                                val folder = checkNotNull(target.parentFile)
+                                val id = folder.name
+                                check(folder.mkdir() || folder.listFiles()?.isEmpty() == true)
+                                try {
+                                    if (cover != null) coverFile(id).writeBytes(cover)
+                                    check(descriptions.edit().putString(id, json).commit())
+                                    check(item.file.renameTo(target))
+                                    draft = null
+                                } catch (error: Exception) {
+                                    descriptions.edit().remove(id).apply()
+                                    coverFile(id).delete()
+                                    folder.delete()
+                                    throw error
+                                }
+                            }
                             runOnUiThread { result.success(null) }
                         } catch (_: Exception) {
-                            runOnUiThread { result.error("copy", "Не удалось сохранить копию", null) }
+                            runOnUiThread { result.error("import", "Не удалось добавить книгу", null) }
                         }
                     }
                 }
-                "add" -> {
+                "add", "pickCover" -> {
+                    val image = call.method == "pickCover"
                     pending = result
                     try {
                         // FB2 providers may report XML, text or a generic binary type.
                         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 105)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType(if (image) "image/*" else "*/*"), if (image) 106 else 105)
                     } catch (_: Exception) {
                         pending = null
                         result.error("picker", "Не удалось открыть выбор файлов", null)
@@ -189,29 +304,58 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 105) return
+        if (requestCode != 105 && requestCode != 106) return
         val reply = pending ?: return
         pending = null
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) return reply.success(null)
         thread {
-            val error = try { importBook(uri) } catch (duplicate: Duplicate) {
-                runOnUiThread { reply.success(duplicate.hash) }
+            if (requestCode == 106) {
+                try {
+                    val options = android.graphics.BitmapFactory.Options()
+                    options.inJustDecodeBounds = true
+                    contentResolver.openInputStream(uri).use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, options)
+                    }
+                    require(options.outWidth > 0 && options.outHeight > 0)
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = 1
+                    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1600) {
+                        options.inSampleSize *= 2
+                    }
+                    val bitmap = contentResolver.openInputStream(uri).use {
+                        checkNotNull(android.graphics.BitmapFactory.decodeStream(it, null, options))
+                    }
+                    val output = java.io.ByteArrayOutputStream()
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output))
+                    bitmap.recycle()
+                    runOnUiThread { reply.success(output.toByteArray()) }
+                } catch (_: Exception) {
+                    runOnUiThread { reply.error("image", "Не удалось открыть изображение", null) }
+                }
                 return@thread
-            } catch (_: Exception) {
+            }
+            val error = try { importBook(uri) } catch (_: Exception) {
                 "Не удалось сохранить книгу. Проверьте файл и свободное место."
             }
             runOnUiThread {
-                if (error == null) reply.success(null) else reply.error("import", error, null)
+                val item = draft
+                if (error != null) reply.error("import", error, null)
+                else if (item == null || isDestroyed) item?.file?.delete()
+                else reply.success(mapOf(
+                    "path" to item.file.path, "name" to item.target.name,
+                    "duplicate" to item.duplicate
+                ))
             }
         }
     }
 
     /**
-     * Passes the matching book ID to Flutter for copy confirmation.
-     * (Передаёт идентификатор совпавшей книги для подтверждения копирования во Flutter.)
+     * Holds the picked file outside the library until Flutter confirms the import.
+     * (Хранит выбранный файл вне библиотеки до подтверждения импорта во Flutter.)
      */
-    private class Duplicate(val hash: String) : Exception()
+    private class Draft(val file: File, val hash: String, val name: String, val target: File, val duplicate: Boolean)
+    @Volatile private var draft: Draft? = null
 
     private fun wordXml(file: File): ByteArray = java.util.zip.ZipFile(file).use { zip ->
         require(zip.size() <= 4096)
@@ -280,7 +424,7 @@ class MainActivity : FlutterActivity() {
             "mobi", "azw3", "epub" -> 128L shl 20
             else -> if (external != null) 512L shl 20 else Long.MAX_VALUE
         }
-        val temp = File.createTempFile("book", ".tmp", library)
+        val temp = File.createTempFile("book", ".$extension", cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             checkNotNull(contentResolver.openInputStream(uri)).use { input ->
@@ -333,18 +477,22 @@ class MainActivity : FlutterActivity() {
             val folder = File(library, digest.digest().joinToString("") { "%02x".format(it) })
             synchronized(copies) {
                 val existing = copies.editions(folder.name).firstOrNull()
+                if (external == null) {
+                    draft?.file?.delete()
+                    draft = Draft(temp, folder.name, name, copies.nextFile(folder.name, name), existing != null)
+                    return null
+                }
                 if (existing != null) {
-                    if (external == null) throw Duplicate(folder.name)
                     external(existing.name)
                     return null
                 }
                 check(folder.isDirectory || folder.mkdir())
                 check(temp.renameTo(File(folder, name)))
-                external?.invoke(folder.name)
+                external(folder.name)
             }
             return null
         } finally {
-            temp.delete()
+            if (draft?.file != temp) temp.delete()
         }
     }
 }

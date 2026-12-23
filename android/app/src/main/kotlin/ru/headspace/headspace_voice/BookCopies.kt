@@ -12,21 +12,29 @@ internal class BookCopies(private val library: File) {
     }.sortedBy { it.name.substringAfter('-', "0").toInt() }
 
     @Synchronized
-    fun copyBook(hash: String) {
+    fun nextFile(hash: String, name: String): File {
         val existing = editions(hash)
-        val original = checkNotNull(existing.first().listFiles()).single()
+        val original = existing.firstOrNull()?.listFiles()?.single() ?: return File(File(library, hash), name)
         val stem = original.nameWithoutExtension
             .replace(Regex("""(?:\s*\(\d+\))+$"""), "").ifBlank { original.nameWithoutExtension }
         val used = existing.map { it.name.substringAfter('-', "0").toInt() }.toSet()
         var number = 0
         while (number in used) number++
+        val folder = File(library, if (number == 0) hash else "$hash-$number")
+        val title = if (number == 0) stem else "$stem ($number)"
+        return File(folder, title + "." + original.extension)
+    }
+
+    @Synchronized
+    fun copyBook(hash: String) {
+        val original = checkNotNull(editions(hash).first().listFiles()).single()
+        val target = nextFile(hash, original.name)
         val temp = File.createTempFile("copy", ".tmp", library)
         try {
             original.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
-            val folder = File(library, if (number == 0) hash else "$hash-$number")
+            val folder = checkNotNull(target.parentFile)
             check(folder.mkdir() || (folder.isDirectory && folder.listFiles()?.isEmpty() == true))
-            val title = if (number == 0) stem else "$stem ($number)"
-            check(temp.renameTo(File(folder, "$title.${original.extension}")))
+            check(temp.renameTo(target))
         } finally {
             temp.delete()
         }

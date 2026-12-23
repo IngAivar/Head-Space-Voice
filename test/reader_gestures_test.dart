@@ -13,6 +13,60 @@ void main() {
     expect(previewTitle([], 8), 'Страница 9');
   });
 
+  testWidgets('Закладки сохраняются по книгам, открываются и удаляются', (
+    tester,
+  ) async {
+    final stored = <String, List<String>>{};
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        if (call.method == 'open') return 4;
+        if (call.method == 'position') return '0:0';
+        if (call.method == 'page') throw PlatformException(code: 'test');
+        if (call.method == 'bookmarks') {
+          final id = call.arguments['id'] as String;
+          final points = call.arguments['points'] as List?;
+          if (points != null) stored[id] = points.cast<String>();
+          return stored[id];
+        }
+        return null;
+      },
+    );
+    Future<void> open(String id) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Reader(key: ValueKey(id), id: id, title: 'Книга'),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tap(String tooltip) async {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pumpAndSettle();
+    }
+
+    await open('a');
+    await tap('Следующая страница');
+    await tap('Добавить закладку');
+    expect(stored['a'], ['1:0']);
+    expect(find.byTooltip('Убрать закладку'), findsOneWidget);
+    await open('b');
+    await tap('Закладки');
+    expect(find.text('Пока нет закладок'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Пока нет закладок'))).pop();
+    await tester.pumpAndSettle();
+    await open('a');
+    await tap('Закладки');
+    await tester.tap(find.text('Страница 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Стр. 2 из 4'), findsOneWidget);
+    await tap('Закладки');
+    await tap('Удалить закладку');
+    expect(stored['a'], isEmpty);
+    expect(find.text('Пока нет закладок'), findsOneWidget);
+  });
+
   testWidgets('Reader taps, swipe, bounds, progress preview and undo', (
     tester,
   ) async {
