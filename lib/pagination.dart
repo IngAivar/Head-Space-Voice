@@ -220,7 +220,8 @@ class Layout {
 class SheetPainter extends CustomPainter {
   final Layout layout;
   final int page;
-  SheetPainter(this.layout, this.page);
+  final (Place, Place)? highlight;
+  SheetPainter(this.layout, this.page, {this.highlight});
   @override
   void paint(Canvas canvas, Size size) {
     for (final part in layout.pages[page]) {
@@ -228,6 +229,26 @@ class SheetPainter extends CustomPainter {
       final text = layout.painter(part.paragraph);
       canvas.save();
       canvas.clipRect(Rect.fromLTWH(0, part.top, size.width, part.height));
+      if (highlight case ((final first, final start), (final last, final end))
+          when part.paragraph >= first && part.paragraph <= last) {
+        final from = part.paragraph == first
+            ? start.clamp(part.start, part.end)
+            : part.start;
+        final to = part.paragraph == last
+            ? end.clamp(part.start, part.end)
+            : part.end;
+        if (from < to) {
+          final paint = Paint()..color = const Color(0xffffdf99);
+          for (final box in text.getBoxesForSelection(
+            TextSelection(baseOffset: from, extentOffset: to),
+          )) {
+            canvas.drawRect(
+              box.toRect().translate(0, part.top - part.skip),
+              paint,
+            );
+          }
+        }
+      }
       text.paint(canvas, Offset(0, part.top - part.skip));
       canvas.restore();
       text.dispose();
@@ -236,5 +257,5 @@ class SheetPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(SheetPainter old) =>
-      layout != old.layout || page != old.page;
+      layout != old.layout || page != old.page || highlight != old.highlight;
 }

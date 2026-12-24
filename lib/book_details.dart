@@ -12,8 +12,12 @@ class BookDetails extends StatefulWidget {
     required this.saved,
     required this.shelves,
     required this.onSaved,
+    required this.onDelete,
+    this.onRead,
   });
   final Set<String> shelves;
+  final VoidCallback? onRead;
+  final Future<bool> Function() onDelete;
   final String id, title, format;
   final Future<Uint8List?> cover;
   final Map<String, String> saved;
@@ -187,21 +191,51 @@ class _BookDetailsState extends State<BookDetails> {
                 icon: const Icon(Icons.close),
               )
             : null,
-        title: const Text(
-          'О книге',
-          style: TextStyle(fontFamily: 'serif', fontSize: 21),
+        leadingWidth: 40,
+        titleSpacing: 0,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            'О книге',
+            style: TextStyle(fontFamily: 'serif', fontSize: 21),
+          ),
         ),
         actions: loading
             ? null
             : [
-                if (!editing)
+                if (!editing) ...[
                   IconButton(
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 48,
+                    ),
                     tooltip: 'Изменить',
                     onPressed: busy
                         ? null
                         : () => setState(() => editing = true),
                     icon: const Icon(Icons.edit_outlined, color: clay),
                   ),
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(
+                      width: 40,
+                      height: 48,
+                    ),
+                    tooltip: 'Удалить книгу',
+                    icon: const Icon(Icons.delete_outline, color: clay),
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setState(() => busy = true);
+                            final deleted = await widget.onDelete();
+                            if (!context.mounted) return;
+                            setState(() => busy = false);
+                            if (deleted &&
+                                ModalRoute.of(context)?.isCurrent == true) {
+                              Navigator.pop(context);
+                            }
+                          },
+                  ),
+                ],
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: FilledButton(
@@ -217,6 +251,7 @@ class _BookDetailsState extends State<BookDetails> {
                             context,
                             MaterialPageRoute<void>(
                               builder: (_) => Reader(
+                                onRead: widget.onRead,
                                 id: widget.id,
                                 title: fields[titleKey]!,
                                 format: widget.format,
@@ -346,7 +381,7 @@ class _BookDetailsState extends State<BookDetails> {
                               ),
                             ),
                           ],
-                        BookQuotes(id:widget.id),
+                        BookQuotes(id: widget.id),
                       ],
                     ],
                   ),

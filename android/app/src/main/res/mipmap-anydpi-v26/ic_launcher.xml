@@ -1,4 +1,8 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/black"/>
-    <foreground android:drawable="@drawable/launcher_art"/>
+    <background>
+        <color android:color="#340B01"/>
+    </background>
+    <foreground>
+        <inset android:drawable="@drawable/launcher_art" android:inset="11%"/>
+    </foreground>
 </adaptive-icon>

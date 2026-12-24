@@ -4,6 +4,39 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:headspace_voice/main.dart';
 
 void main() {
+  testWidgets('Заглушки и поиск по библиотеке на узком экране', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        if (call.method == 'list') return ['id/Том.txt', 'other/Книга.pdf'];
+        if (call.method == 'libraryInfo') {
+          return {
+            'id': [128, 1000, 123, 42],
+          };
+        }
+        return null;
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    expect(find.text('42% прочитано'), findsOneWidget);
+    for (final item in ['Статистика', 'Настройки']) {
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+      expect(find.text('В разработке'), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+      await tester.tap(find.text('Понятно'));
+      await tester.pumpAndSettle();
+    }
+    await tester.enterText(find.byType(TextField), 'кни');
+    await tester.pumpAndSettle();
+    expect(find.text('Книга'), findsOneWidget);
+    expect(find.text('Том'), findsNothing);
+  });
   testWidgets('Загрузка, отмена и добавление книги', (tester) async {
     final books = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -15,9 +48,19 @@ void main() {
     await tester.tap(find.text('Добавить книгу'));
     await tester.pumpAndSettle();
     expect(find.text('Добавьте первую книгу'), findsOneWidget);
+    final picker = find.text('Выбрать файл на устройстве');
+    expect(picker, findsOneWidget);
+    for (final item in [
+      'Сканировать ISBN',
+      'Облако (Drive/iCloud)',
+      'По ссылке',
+    ]) {
+      expect(find.text(item), findsNothing);
+    }
     books.add('id/Война / мир. Том 1.FB2');
     await tester.tap(find.text('Добавить книгу'));
     await tester.pumpAndSettle();
+    expect(picker, findsNothing);
     expect(find.text('Война / мир. Том 1'), findsOneWidget);
     expect(find.text('FB2'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.book_outlined));
@@ -28,6 +71,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.book_outlined), findsOneWidget);
   });
+  testWidgets('Добавление из полки сохраняет книгу на открытой полке', (
+    tester,
+  ) async {
+    final saved = <String, String>{};
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('books'),
+      (call) async {
+        switch (call.method) {
+          case 'list':
+            return saved.isEmpty ? <String>[] : ['id/Роман.txt'];
+          case 'descriptions':
+            return saved;
+          case 'add':
+            return {
+              'path': '/draft.txt',
+              'name': 'Роман.txt',
+              'duplicate': false,
+            };
+          case 'finishImport':
+            saved['id'] = call.arguments['json'];
+        }
+        return null;
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Library()));
+    await tester.pumpAndSettle();
+    for (final label in ['Избранное', 'Добавить книгу', 'Сохранить']) {
+      final item = find.text(label);
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(saved['id'], contains('Избранное'));
+    expect(find.text('Роман'), findsOneWidget);
+  });
+
   testWidgets('Импорт сохраняет правки только после подтверждения', (
     tester,
   ) async {
@@ -119,11 +199,19 @@ void main() {
     await tap(find.text('Сохранить'));
     await tap(find.text('Добавить копию'));
     expect(find.text('Детство (1)'), findsOneWidget);
+    await tester.ensureVisible(find.text('Все файлы →'));
+    await tap(find.text('Все файлы →'));
     await tap(find.byTooltip('Удалить книгу').last);
     await tap(find.text('Отмена'));
     expect(books, hasLength(2));
-    await tap(find.byTooltip('Удалить книгу').last);
+    await tap(find.text('Детство (1)'));
+    await tap(find.byTooltip('Удалить книгу'));
+    await tap(find.text('Отмена'));
+    expect(find.text('О книге'), findsOneWidget);
+    expect(books, hasLength(2));
+    await tap(find.byTooltip('Удалить книгу'));
     await tap(find.text('Удалить'));
+    expect(find.text('О книге'), findsNothing);
     expect(books, ['id/Детство.epub']);
     expect(find.text('Детство (1)'), findsNothing);
   });
@@ -169,6 +257,8 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Library()));
     await tester.pumpAndSettle();
     expect(find.text('Том (1)'), findsOneWidget);
+    await tester.ensureVisible(find.text('Роман'));
+    await tester.pumpAndSettle();
     await tap(find.text('Роман'));
     expect(find.text('Автор книги'), findsOneWidget);
     final picker = find.byType(DropdownButtonFormField<String>);
@@ -192,7 +282,12 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('books'),
       (call) async {
-        if (call.method == 'incoming' || call.method == 'descriptions') {
+        if ([
+          'incoming',
+          'descriptions',
+          'shelves',
+          'libraryInfo',
+        ].contains(call.method)) {
           return null;
         }
         if (call.method == 'list') return ['id/Тест.pdf'];
@@ -208,6 +303,6 @@ void main() {
     expect(find.textContaining('Не удалось открыть книгу'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    expect(find.text('Ваша библиотека'), findsOneWidget);
+    expect(find.text('Ваша Библиотека'), findsOneWidget);
   });
 }

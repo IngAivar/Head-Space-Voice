@@ -46,9 +46,15 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> choose(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
     await open('a');
     await tap('Следующая страница');
     await tap('Добавить закладку');
+    await choose('Сохранить');
     expect(stored['a'], ['1:0']);
     expect(find.byTooltip('Убрать закладку'), findsOneWidget);
     await open('b');
@@ -62,7 +68,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Стр. 2 из 4'), findsOneWidget);
     await tap('Закладки');
-    await tap('Удалить закладку');
+    await tap('Меню закладки');
+    await choose('Переименовать');
+    await tester.enterText(find.byType(TextFormField), '  Глава: начало  ');
+    await choose('Сохранить');
+    expect(find.text('Глава: начало'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Глава: начало'))).pop();
+    await tester.pumpAndSettle();
+    await open('b');
+    await tap('Добавить закладку');
+    await tester.enterText(find.byType(TextFormField), 'Введение');
+    await choose('Сохранить');
+    await tap('Закладки');
+    expect(find.text('Введение'), findsOneWidget);
+    await choose('Введение');
+    await open('a');
+    await tap('Закладки');
+    expect(find.text('Глава: начало'), findsOneWidget);
+    await tap('Меню закладки');
+    await choose('Удалить');
     expect(stored['a'], isEmpty);
     expect(find.text('Пока нет закладок'), findsOneWidget);
   });

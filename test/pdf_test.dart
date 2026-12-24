@@ -134,6 +134,63 @@ void main() {
     expect(saved, anchor);
   });
 
+  testWidgets('Редактор недоступен во всех режимах PDF', (tester) async {
+    scan = false;
+    await start(tester);
+    final editor = find.byTooltip('Редактировать текст');
+    expect(editor, findsNothing);
+    for (final mode in ['PDF с полями', 'Текст книги', 'PDF без полей']) {
+      await tester.tap(find.byTooltip('Вид документа'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, mode));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Следующая страница'), findsOneWidget);
+      expect(editor, findsNothing);
+    }
+  });
+
+  testWidgets('Переходы по совпадениям на одной странице и возврат к списку', (
+    tester,
+  ) async {
+    scan = false;
+    await start(tester);
+    Future<void> tap(String tooltip) async {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Вид документа');
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Текст книги'),
+    );
+    await tester.pumpAndSettle();
+    await tap('Поиск по книге');
+    await tester.enterText(find.byType(TextField), 'кНИга');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Совпадений: 1200'), findsOneWidget);
+    await tester.tap(find.text('Страница 1').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 из 1200'), findsOneWidget);
+    final sheet = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is SheetPainter,
+    );
+    (Place, Place)? highlight() =>
+        (tester.widget<CustomPaint>(sheet.first).painter as SheetPainter)
+            .highlight;
+    expect(highlight(), ((0, 7), (0, 12)));
+    await tap('Следующее совпадение');
+    expect(highlight(), ((0, 13), (0, 18)));
+    await tap('Предыдущее совпадение');
+    expect(highlight(), ((0, 7), (0, 12)));
+    await tap('Результаты поиска');
+    expect(find.text('кНИга'), findsOneWidget);
+    await tester.tap(find.text('Страница 1').first);
+    await tester.pumpAndSettle();
+    await tap('Закрыть поиск');
+    expect(highlight(), isNull);
+  });
+
   testWidgets('Выделение и действия над текстом PDF', (tester) async {
     scan = false;
     await start(tester);

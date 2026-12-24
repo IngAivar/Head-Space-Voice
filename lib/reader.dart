@@ -1,23 +1,32 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data' show Uint32List;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'book_search.dart';
 import 'book_text.dart';
 import 'pagination.dart';
 import 'pdf_view.dart';
 
 part 'reader_selection.dart';
+part 'reader_editor.dart';
+part 'reader_search.dart';
 
 const _books = MethodChannel('books');
 
 /// Opens a library entry by its unique copy ID.
 /// (Открывает запись библиотеки по её идентификатору, отдельному для каждой копии.)
 class Reader extends StatefulWidget {
+  final VoidCallback? onRead;
   final String id;
   final String title;
   final String? format;
   final Map<String, String> edits;
   const Reader({
+    this.onRead,
     this.edits = const {},
     super.key,
     required this.id,
@@ -32,32 +41,210 @@ class Reader extends StatefulWidget {
 /// (Хранит место чтения при смене шрифта, панелей и режима PDF.)
 class _ReaderState extends State<Reader> {
   late final content = open();
+  _Results? results;
+  int active = 0;
+
+  void showMatch(_Results matches, int index) {
+    final pages = toolbar.value?.pages;
+    if (pages == null || !pages.mounted || pages.layout == null) return;
+    final l = pages.layout!;
+    final (paragraph, offset) = matches.start(index);
+    final point = (
+      paragraph,
+      offset + (paragraph == 0 ? l.book.imagesBefore[0]?.length ?? 0 : 0),
+    );
+    final prior = previous;
+    final continuing = identical(results, matches);
+    setState(() {
+      results = matches;
+      active = index;
+    });
+    pages.go(
+      l.locate(point),
+      jump: true,
+      destination: pages.textPlace(l, point.$1, point.$2),
+    );
+    if (continuing) previous = prior;
+  }
+
+  AppBar searchBar(_Results matches) => AppBar(
+    backgroundColor: _panelColor,
+    foregroundColor: _ink,
+    shape: const Border(bottom: _panelLine),
+    leading: IconButton(
+      tooltip: 'Результаты поиска',
+      icon: const Icon(Icons.format_list_bulleted),
+      onPressed: () => toolbar.value?.pages.search(),
+    ),
+    titleSpacing: 0,
+    title: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          matches.query,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 16),
+        ),
+        Text(
+          '${active + 1} из ${matches.length}',
+          style: const TextStyle(fontSize: 13, color: _clay),
+        ),
+      ],
+    ),
+    actions: [
+      IconButton(
+        tooltip: 'Предыдущее совпадение',
+        icon: const Icon(Icons.keyboard_arrow_up),
+        onPressed: () => showMatch(matches, (active - 1) % matches.length),
+      ),
+      IconButton(
+        tooltip: 'Следующее совпадение',
+        icon: const Icon(Icons.keyboard_arrow_down),
+        onPressed: () => showMatch(matches, (active + 1) % matches.length),
+      ),
+      IconButton(
+        tooltip: 'Закрыть поиск',
+        icon: const Icon(Icons.close),
+        onPressed: () => setState(() => results = null),
+      ),
+    ],
+  );
+  final changes = <int, String>{};
+  late BookText source;
+  BookText? revised;
+
+  Future<BookText> loadText(BookText book) async {
+    source = book;
+    final saved = await _books.invokeMethod<String>('textEdits', {
+      'id': widget.id,
+    });
+    if (saved == null) return book;
+    final values = jsonDecode(saved) as Map<String, dynamic>;
+    for (final entry in values.entries) {
+      final index = int.parse(entry.key);
+      if (index >= 0 && index < book.paragraphs.length) {
+        changes[index] = entry.value as String;
+      }
+    }
+    return applyChanges();
+  }
+
+  BookText applyChanges() {
+    if (changes.isEmpty) return source;
+    final paragraphs = [...source.paragraphs];
+    final chapters = {...source.chapters};
+    final runs = {...source.fb2Runs};
+    changes.forEach((index, text) {
+      if (chapters[index] == paragraphs[index]) chapters[index] = text;
+      paragraphs[index] = text;
+      runs.remove(index);
+    });
+    return BookText(
+      paragraphs,
+      chapters,
+      pdf: source.pdf,
+      details: source.details,
+      introLength: source.introLength,
+      fb2TitleParagraphs: source.fb2TitleParagraphs,
+      fb2Runs: runs,
+      imagesBefore: source.imagesBefore,
+    );
+  }
+
+  Future<void> saveChanges(Map<int, String> draft) async {
+    final next = {...changes};
+    draft.forEach((index, text) {
+      if (text == source.paragraphs[index]) {
+        next.remove(index);
+      } else {
+        next[index] = text;
+      }
+    });
+    await _books.invokeMethod<String>('textEdits', {
+      'id': widget.id,
+      'changes': jsonEncode({
+        for (final e in next.entries) e.key.toString(): e.value,
+      }),
+    });
+    if (!mounted) return;
+    changes
+      ..clear()
+      ..addAll(next);
+    setState(() {
+      layouts.clear();
+      results = null;
+      revised = applyChanges();
+    });
+  }
+
   Place point = (0, 0);
   Place? previous;
   final toolbar = ValueNotifier<({_PagesState pages, int index, Place? mark})?>(
     null,
   );
-  final bookmarks = <Place>{};
+  final bookmarks = <Place, String>{};
 
-  Future<void> changeBookmark(Place place) async {
-    final adding = !bookmarks.contains(place);
-    void update(bool add) {
-      if (add) {
-        bookmarks.add(place);
-      } else {
+  Future<void> changeBookmark(
+    Place place,
+    int page, {
+    bool rename = false,
+  }) async {
+    final old = bookmarks[place];
+    String? name;
+    if (old == null || rename) {
+      var draft = old ?? '';
+      name = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xfffff8ef),
+          scrollable: true,
+          title: Text(rename ? 'Переименовать закладку' : 'Новая закладка'),
+          content: TextFormField(
+            initialValue: draft,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Название закладки',
+              hintText: 'Страница ${page + 1}',
+            ),
+            onChanged: (value) => draft = value,
+            onFieldSubmitted: (value) => Navigator.pop(ctx, value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, draft.trim()),
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || name == null || name == old) return;
+    }
+    void update(String? value) {
+      if (value == null) {
         bookmarks.remove(place);
+      } else {
+        bookmarks[place] = value;
       }
     }
 
-    setState(() => update(adding));
+    setState(() => update(name));
     try {
       await _books.invokeListMethod<String>('bookmarks', {
         'id': widget.id,
-        'points': [for (final (p, offset) in bookmarks) '$p:$offset'],
+        'points': [
+          for (final MapEntry(key: (p, offset), value: title)
+              in bookmarks.entries)
+            title.isEmpty ? '$p:$offset' : '$p:$offset:$title',
+        ],
       });
     } on PlatformException {
       if (!mounted) return;
-      setState(() => update(!adding));
+      setState(() => update(old));
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Не удалось сохранить закладки')),
       );
@@ -143,7 +330,7 @@ class _ReaderState extends State<Reader> {
           text[i] = 'На листе ${i + 1} нет текста. Переключитесь на оригинал.';
         }
       }
-      pdfBook = BookText(text, {}, pdf: true);
+      pdfBook = await loadText(BookText(text, {}, pdf: true));
       reflow = true;
     } catch (_) {
       if (mounted) {
@@ -172,6 +359,19 @@ class _ReaderState extends State<Reader> {
 
   @override
   void dispose() {
+    final visible = toolbar.value;
+    final onRead = widget.onRead;
+    if (visible != null && onRead != null) {
+      final last = visible.pages.count - 1;
+      _books
+          .invokeMethod<void>('progress', {
+            'id': widget.id,
+            'percent': last == 0
+                ? 100
+                : (visible.pages.current * 100 / last).floor(),
+          })
+          .then((_) => onRead());
+    }
     toolbar.dispose();
     if (brightnessChanged) _books.invokeMethod<void>('brightness');
     if (hidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -185,11 +385,11 @@ class _ReaderState extends State<Reader> {
     });
     for (final mark in marks ?? const <String>[]) {
       final parts = mark.split(':');
-      if (parts.length != 2) continue;
+      if (parts.length < 2) continue;
       final paragraph = int.tryParse(parts.first);
-      final offset = int.tryParse(parts.last);
+      final offset = int.tryParse(parts[1]);
       if (paragraph != null && offset != null && offset >= 0) {
-        bookmarks.add((paragraph, offset));
+        bookmarks[(paragraph, offset)] = parts.skip(2).join(':');
       }
     }
     final saved = await _books.invokeMethod<String>('position', {
@@ -206,9 +406,9 @@ class _ReaderState extends State<Reader> {
     if (result is int) return result;
     fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
     if (result is Map) {
-      return compute(parseWordXml, result['docx'] as Uint8List);
+      return loadText(await compute(parseWordXml, result['docx'] as Uint8List));
     }
-    return compute(parseBook, result as String);
+    return loadText(await compute(parseBook, result as String));
   }
 
   void showDetails(Object? data) {
@@ -289,8 +489,11 @@ class _ReaderState extends State<Reader> {
   Widget build(BuildContext context) => FutureBuilder<Object>(
     future: content,
     builder: (context, snapshot) => Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: hidden
           ? null
+          : results != null
+          ? searchBar(results!)
           : AppBar(
               actions: [
                 if (!imageBook && snapshot.data is int)
@@ -403,6 +606,7 @@ class _ReaderState extends State<Reader> {
                               onPressed: ready
                                   ? () => changeBookmark(
                                       mark ?? pages.at(pages.current),
+                                      pages.current,
                                     )
                                   : null,
                             ),
@@ -478,7 +682,7 @@ class _ReaderState extends State<Reader> {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            final data = reflow ? pdfBook! : snapshot.data!;
+            final data = reflow ? pdfBook! : revised ?? snapshot.data!;
             final scaler = MediaQuery.textScalerOf(context);
             return Stack(
               fit: StackFit.expand,
@@ -517,6 +721,7 @@ class _ReaderState extends State<Reader> {
                             hidden,
                             reflow,
                             crop,
+                            data,
                           )),
                           owner: this,
                           data: data,
@@ -855,7 +1060,14 @@ class _PagesState extends State<_Pages> {
             .join(' '),
         child: Stack(
           children: [
-            CustomPaint(size: widget.size, painter: SheetPainter(l, index)),
+            CustomPaint(
+              size: widget.size,
+              painter: SheetPainter(
+                l,
+                index,
+                highlight: widget.owner.results?.range(widget.owner.active),
+              ),
+            ),
             for (final part in l.pages[index])
               if (part.image != null)
                 Positioned(
@@ -908,7 +1120,7 @@ class _PagesState extends State<_Pages> {
     try {
       switch (action) {
         case 'bookmark':
-          await widget.owner.changeBookmark(point);
+          await widget.owner.changeBookmark(point, current);
         case 'copy':
           await Clipboard.setData(ClipboardData(text: text));
         default:
@@ -969,7 +1181,7 @@ class _PagesState extends State<_Pages> {
     final top = range.boxes.first.top;
     final bottom = range.boxes.last.bottom;
     final (p, o) = range.point;
-    final marked = widget.owner.bookmarks.contains(
+    final marked = widget.owner.bookmarks.containsKey(
       textPlace(range.layout, p, o),
     );
     return Positioned(
@@ -1029,68 +1241,42 @@ class _PagesState extends State<_Pages> {
     );
   }
 
-  Future<void> search() async {
-    final l = layout;
-    if (l == null) return;
-    String query = '';
-    final target = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xfffff8ef),
-        title: const Text('Поиск по книге'),
-        content: StatefulBuilder(
-          builder: (context, refresh) {
-            final hits = <int>[];
-            if (query.isNotEmpty) {
-              for (int i = 0; i < l.pages.length; i++) {
-                if (l.pages[i].any(
-                  (p) =>
-                      p.image == null &&
-                      l.book.paragraphs[p.paragraph]
-                          .substring(p.start, p.end)
-                          .toLowerCase()
-                          .contains(query),
-                )) {
-                  hits.add(i);
-                }
-              }
-            }
-            return SizedBox(
-              width: double.maxFinite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      hintText: 'Введите текст',
-                    ),
-                    onChanged: (v) =>
-                        refresh(() => query = v.trim().toLowerCase()),
-                  ),
-                  if (query.isNotEmpty && hits.isEmpty)
-                    const Text('Ничего не найдено'),
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: hits.length,
-                      itemBuilder: (context, i) {
-                        final page = hits[i];
-                        return ListTile(
-                          title: Text('Страница ${page + 1}'),
-                          onTap: () => Navigator.pop(context, page),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+  void editText() {
+    final l = layout!;
+    if (l.book.pdf) return;
+    final indices = {
+      for (final f in l.pages[current])
+        if (f.image == null) f.paragraph,
+    }.toList();
+    if (indices.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => _TextEditor(
+          book: l.book,
+          indices: indices,
+          fontSize: l.fontSize,
+          save: widget.owner.saveChanges,
         ),
       ),
     );
-    if (mounted && target != null) go(target, jump: true);
+  }
+
+  Future<void> search() async {
+    final l = layout;
+    if (l == null) return;
+    final owner = widget.owner;
+    final result = await Navigator.push<(_Results, int)>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _SearchScreen(
+          layout: l,
+          previous: owner.results,
+          active: owner.active,
+        ),
+      ),
+    );
+    if (owner.mounted && result != null) owner.showMatch(result.$1, result.$2);
   }
 
   String excerpt(int page, Place place) {
@@ -1126,7 +1312,7 @@ class _PagesState extends State<_Pages> {
         child: StatefulBuilder(
           builder: (context, refresh) {
             final entries = [
-              for (final place in owner.bookmarks) (locate(place), place),
+              for (final place in owner.bookmarks.keys) (locate(place), place),
             ]..sort((a, b) => a.$1.compareTo(b.$1));
             return Column(
               children: [
@@ -1152,31 +1338,49 @@ class _PagesState extends State<_Pages> {
                           itemBuilder: (context, index) {
                             final (page, place) = entries[index];
                             final text = excerpt(page, place);
+                            final title = owner.bookmarks[place]!;
+                            final label = 'Страница ${page + 1}';
+                            final details = [
+                              if (title.isNotEmpty) label,
+                              if (text.isNotEmpty) text,
+                            ].join(' · ');
                             return ListTile(
                               leading: const Icon(Icons.bookmark, color: _clay),
                               title: Text(
-                                'Страница ${page + 1}',
+                                title.isEmpty ? label : title,
                                 style: const TextStyle(
                                   fontFamily: 'serif',
                                   fontSize: 17,
                                   color: _ink,
                                 ),
                               ),
-                              subtitle: text.isEmpty
+                              subtitle: details.isEmpty
                                   ? null
                                   : Text(
-                                      text,
+                                      details,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                              trailing: IconButton(
-                                tooltip: 'Удалить закладку',
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  color: _clay,
-                                ),
-                                onPressed: () async {
-                                  await owner.changeBookmark(place);
+                              trailing: PopupMenuButton<String>(
+                                tooltip: 'Меню закладки',
+                                color: const Color(0xfffff8ef),
+                                icon: const Icon(Icons.more_vert, color: _clay),
+                                itemBuilder: (_) => const [
+                                  PopupMenuItem(
+                                    value: 'rename',
+                                    child: Text('Переименовать'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: Text('Удалить'),
+                                  ),
+                                ],
+                                onSelected: (action) async {
+                                  await owner.changeBookmark(
+                                    place,
+                                    page,
+                                    rename: action == 'rename',
+                                  );
                                   if (context.mounted) refresh(() {});
                                 },
                               ),
@@ -1249,7 +1453,7 @@ class _PagesState extends State<_Pages> {
       return const Center(child: CircularProgressIndicator());
     }
     final shown = preview ?? current;
-    final mark = widget.owner.bookmarks
+    final mark = widget.owner.bookmarks.keys
         .where((p) => locate(p) == shown)
         .firstOrNull;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1492,6 +1696,17 @@ class _PagesState extends State<_Pages> {
                               ? () => go(current + 1)
                               : null,
                         ),
+                        if (layout != null && !layout!.book.pdf)
+                          IconButton(
+                            tooltip: 'Редактировать текст',
+                            icon: const Icon(Icons.edit_square, color: _ink),
+                            onPressed:
+                                layout!.pages[current].any(
+                                  (f) => f.image == null,
+                                )
+                                ? editText
+                                : null,
+                          ),
                       ],
                     ),
                   ),

@@ -42,6 +42,18 @@ class _LibraryState extends State<Library> {
   static const channel = MethodChannel('books');
   List<String> books = [];
   bool busy = true;
+  final createdShelves = <String>{};
+  Map<String, List<int>> info = {};
+  Future<void> refreshInfo() async {
+    final data = await channel.invokeMapMethod<String, dynamic>('libraryInfo');
+    if (!mounted) return;
+    setState(() {
+      info = {
+        for (final e in data?.entries ?? <MapEntry<String, dynamic>>[])
+          e.key: List<int>.from(e.value),
+      };
+    });
+  }
 
   Future<Uint8List?> coverFor(String id, String format) async {
     if (descriptions[id]?['_cover'] == 'yes') {
@@ -56,6 +68,7 @@ class _LibraryState extends State<Library> {
   Set<String> get shelves => {
     'Неразобранное',
     'Избранное',
+    ...createdShelves,
     for (final data in descriptions.values)
       if (data['Полка']?.trim().isNotEmpty == true) data['Полка']!,
   };
@@ -120,6 +133,8 @@ class _LibraryState extends State<Library> {
 
   @override
   void dispose() {
+    search.dispose();
+    scroll.dispose();
     channel.setMethodCallHandler(null);
     super.dispose();
   }
@@ -136,6 +151,7 @@ class _LibraryState extends State<Library> {
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute<void>(
           builder: (_) => Reader(
+            onRead: refreshInfo,
             id: id,
             title: descriptions[id]?['Полное название'] ?? title,
             edits: {...?descriptions[id]}..remove('_cover'),
@@ -165,13 +181,18 @@ class _LibraryState extends State<Library> {
         await channel.invokeMethod<void>('delete', deleteId);
       }
       if (add) {
+        final initialShelf = shelf;
         final file = await channel.invokeMapMethod<String, dynamic>('add');
         if (file != null && mounted) {
           try {
             await Navigator.push<void>(
               context,
               MaterialPageRoute(
-                builder: (_) => AddBook(file: file, shelves: shelves),
+                builder: (_) => AddBook(
+                  file: file,
+                  shelves: shelves,
+                  initialShelf: initialShelf,
+                ),
               ),
             );
           } finally {
@@ -189,6 +210,10 @@ class _LibraryState extends State<Library> {
       });
       if (deleteId != null) covers.remove(deleteId);
       books = names ?? [];
+      createdShelves.addAll(
+        await channel.invokeListMethod<String>('shelves') ?? [],
+      );
+      await refreshInfo();
       failed = false;
     } catch (error) {
       failed = !add && deleteId == null;
@@ -210,244 +235,915 @@ class _LibraryState extends State<Library> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 36, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Ваша библиотека',
-                  style: TextStyle(
-                    fontFamily: 'serif',
-                    color: ink,
-                    fontSize: 32,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Expanded(
-                  child: books.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.menu_book_rounded,
-                                size: 64,
-                                color: clay,
-                              ),
-                              const SizedBox(height: 18),
-                              Text(
-                                failed
-                                    ? 'Библиотека недоступна'
-                                    : busy
-                                    ? 'Загрузка…'
-                                    : 'Добавьте первую книгу',
-                                style: const TextStyle(
-                                  fontFamily: 'serif',
-                                  fontSize: 21,
-                                  color: ink,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'EPUB · FB2 · PDF · DOC · DOCX\nTXT · RTF · HTML · MHTML\nMOBI · AZW3 · DjVu · CBZ · CBR',
-                                style: TextStyle(color: Color(0xff876c59)),
-                              ),
-                            ],
-                          ),
-                        )
-                      : ListView.builder(
-                          itemCount: books.length,
-                          itemBuilder: (context, i) {
-                            final entry = books[i];
-                            final name = entry.substring(
-                              entry.indexOf('/') + 1,
-                            );
-                            final dot = name.lastIndexOf('.');
-                            final format = name
-                                .substring(dot + 1)
-                                .toUpperCase();
-                            final id = entry.split('/').first;
-                            final title =
-                                descriptions[id]?['Полное название'] ??
-                                name.substring(0, dot);
-                            final cover = cachedCover(
-                              entry.split('/').first,
-                              format,
-                            );
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Material(
-                                color: const Color(0xfffffcf7),
-                                shape: RoundedRectangleBorder(
-                                  side: const BorderSide(color: border),
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: ListTile(
-                                  key: ValueKey(entry),
-                                  onTap: busy
-                                      ? null
-                                      : () => Navigator.push(
-                                          context,
-                                          MaterialPageRoute<void>(
-                                            builder: (_) => BookDetails(
-                                              shelves: shelves,
-                                              id: id,
-                                              cover: cover,
-                                              saved:
-                                                  descriptions[id] ?? const {},
-                                              onSaved: (fields, bytes) {
-                                                if (!mounted) return;
-                                                setState(() {
-                                                  descriptions[id] = fields;
-                                                  if (bytes != null) {
-                                                    covers[id] = Future.value(
-                                                      bytes,
-                                                    );
-                                                  }
-                                                });
-                                              },
-                                              title: name.substring(0, dot),
-                                              format: format,
-                                            ),
-                                          ),
-                                        ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 4,
-                                  ),
-                                  horizontalTitleGap: 4,
-                                  title: Row(
-                                    children: [
-                                      SizedBox(
-                                        width: 72,
-                                        height: 108,
-                                        child: Material(
-                                          elevation: 3,
-                                          shadowColor: const Color(0x66492f24),
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: coverImage(cover, small: true),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              title,
-                                              style: const TextStyle(
-                                                fontFamily: 'serif',
-                                                fontSize: 19,
-                                                color: ink,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              descriptions[id]?['Формат'] ??
-                                                  format,
-                                              style: const TextStyle(
-                                                color: clay,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  trailing: IconButton(
-                                    tooltip: 'Удалить книгу',
-                                    icon: const Icon(
-                                      Icons.delete_outline,
-                                      color: clay,
-                                    ),
-                                    onPressed: busy
-                                        ? null
-                                        : () async {
-                                            final remove = await showDialog<bool>(
-                                              context: context,
-                                              builder: (context) => AlertDialog(
-                                                backgroundColor: const Color(
-                                                  0xfffff8ef,
-                                                ),
-                                                insetPadding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 20,
-                                                    ),
-                                                scrollable: true,
-                                                content: Text(
-                                                  'Удалить «$title» из библиотеки? Исходный файл останется на устройстве.',
-                                                ),
-                                                actions: [
-                                                  TextButton(
-                                                    onPressed: () =>
-                                                        Navigator.pop(
-                                                          context,
-                                                          false,
-                                                        ),
-                                                    child: const Text('Отмена'),
-                                                  ),
-                                                  FilledButton(
-                                                    onPressed: () =>
-                                                        Navigator.pop(
-                                                          context,
-                                                          true,
-                                                        ),
-                                                    child: const Text(
-                                                      'Удалить',
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            );
-                                            if (remove == true && mounted) {
-                                              await load(
-                                                deleteId: entry
-                                                    .split('/')
-                                                    .first,
-                                              );
-                                            }
-                                          },
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: clay,
-                    minimumSize: const Size.fromHeight(56),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
+  static const orange = Color(0xffdb7946),
+      paper = Color(0xfffaf6ec),
+      sand = Color(0xfff3ecde),
+      muted = Color(0xff786b5d),
+      dark = Color(0xff30271f);
+  final search = TextEditingController();
+  final scroll = ScrollController();
+  bool shelvesPage = false, allFiles = false;
+  String? shelf;
+  String get query => search.text.trim().toLowerCase();
+  String idOf(String entry) => entry.split('/').first;
+  String filename(String entry) => entry.substring(entry.indexOf('/') + 1);
+  String format(String entry) => entry.split('.').last.toUpperCase();
+  String field(String entry, String key) =>
+      descriptions[idOf(entry)]?[key] ?? '';
+  String title(String entry) => field(entry, 'Полное название').isEmpty
+      ? filename(entry).substring(0, filename(entry).lastIndexOf('.'))
+      : field(entry, 'Полное название');
+  String shelfOf(String entry) =>
+      field(entry, 'Полка').isEmpty ? 'Неразобранное' : field(entry, 'Полка');
+  int stat(String e, int i) => info[idOf(e)]?[i] ?? 0;
+  String size(int bytes) => bytes < 1048576
+      ? '${(bytes / 1024).ceil()} КБ'
+      : '${(bytes / 1048576).toStringAsFixed(1)} МБ';
+  String countLabel(int n) {
+    final suffix = n % 100 >= 11 && n % 100 <= 14
+        ? 'книг'
+        : switch (n % 10) {
+            1 => 'книга',
+            2 || 3 || 4 => 'книги',
+            _ => 'книг',
+          };
+    return '$n $suffix';
+  }
+
+  void navigate({
+    bool files = false,
+    bool showShelves = false,
+    String? category,
+  }) {
+    FocusScope.of(context).unfocus();
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      search.clear();
+      shelf = category;
+      shelvesPage = showShelves;
+      allFiles = files;
+    });
+  }
+
+  Future<void> wip(String label) => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: paper,
+      scrollable: true,
+      insetPadding: const EdgeInsets.all(22),
+      title: Text(
+        label,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontFamily: 'serif',
+          color: ink,
+          fontWeight: FontWeight.bold,
+          fontSize: 21,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Image.asset(
+            'assets/working_cat.png',
+            height: 148,
+            fit: BoxFit.contain,
+            semanticLabel: 'Кот работает за ноутбуком',
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'В разработке',
+            style: TextStyle(
+              color: clay,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Кот уже работает над этой функцией.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted),
+          ),
+        ],
+      ),
+      actionsAlignment: MainAxisAlignment.center,
+      actions: [
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: orange),
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Понятно'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> createShelf() async {
+    var name = '';
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: paper,
+        title: const Text('Новая полка'),
+        scrollable: true,
+        content: TextField(
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Название полки'),
+          onChanged: (v) => name = v.trim(),
+          onSubmitted: (v) {
+            if (v.trim().isNotEmpty) Navigator.pop(ctx, v.trim());
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () {
+              if (name.isNotEmpty) Navigator.pop(ctx, name);
+            },
+            child: const Text('Создать'),
+          ),
+        ],
+      ),
+    );
+    if (value == null || !mounted) return;
+    if (shelves.contains(value)) {
+      navigate(files: true, category: value);
+      return;
+    }
+    await channel.invokeListMethod<String>('shelves', value);
+    if (mounted) setState(() => createdShelves.add(value));
+  }
+
+  void add() {
+    if (!busy) load(add: true);
+  }
+
+  void open(String entry, {bool read = false}) {
+    if (busy) return;
+    final id = idOf(entry), ext = format(entry);
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => read
+            ? Reader(
+                id: id,
+                title: title(entry),
+                format: ext,
+                edits: descriptions[id] ?? const {},
+                onRead: refreshInfo,
+              )
+            : BookDetails(
+                id: id,
+                title: filename(entry)
+                    .substring(0, filename(entry).lastIndexOf('.')),
+                format: ext,
+                cover: cachedCover(id, ext),
+                shelves: shelves,
+                saved: descriptions[id] ?? const {},
+                onDelete: () => removeBook(entry),
+                onRead: refreshInfo,
+                onSaved: (fields, bytes) {
+                  if (!mounted) return;
+                  setState(() {
+                    descriptions[id] = fields;
+                    if (bytes != null) covers[id] = Future.value(bytes);
+                  });
+                },
+              ),
+      ),
+    );
+  }
+
+  Future<bool> removeBook(String entry) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: paper,
+        scrollable: true,
+        content: Text(
+          'Удалить «${title(entry)}» из библиотеки? Исходный файл останется на устройстве.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return false;
+    await load(deleteId: idOf(entry));
+    return !books.contains(entry);
+  }
+
+  Widget card(
+    Widget child,
+    VoidCallback tap, {
+    Color color = const Color(0xfffffcf5),
+    double radius = 9,
+  }) => Material(
+    color: color,
+    clipBehavior: Clip.antiAlias,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(radius),
+      side: const BorderSide(color: border),
+    ),
+    child: InkWell(onTap: tap, child: child),
+  );
+
+  Widget line(
+    String value, {
+    double font = 12,
+    Color color = dark,
+    bool bold = false,
+    int lines = 1,
+  }) => Text(
+    value,
+    maxLines: lines,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(
+      fontSize: font,
+      color: color,
+      height: 1.24,
+      fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
+    ),
+  );
+
+  Widget heading(String name, {String? action, VoidCallback? tap}) => Padding(
+    padding: const EdgeInsets.only(top: 13, bottom: 7),
+    child: Row(
+      children: [
+        Expanded(child: line(name, font: 14, bold: true)),
+        if (action != null)
+          InkWell(
+            onTap: tap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: line(action, font: 12, color: clay, bold: true),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget cover(String e, double width) => SizedBox(
+    width: width,
+    height: width * 1.48,
+    child: Material(
+      elevation: 2,
+      borderRadius: BorderRadius.circular(4),
+      clipBehavior: Clip.antiAlias,
+      child: coverImage(cachedCover(idOf(e), format(e)), small: true),
+    ),
+  );
+
+  Widget badge(String e) {
+    final ext = field(e, 'Формат').isEmpty ? format(e) : field(e, 'Формат');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: format(e) == 'PDF'
+            ? const Color(0xffba4840)
+            : const Color(0xff96775f),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: line(
+        stat(e, 0) > 0 ? '$ext · ${size(stat(e, 0))}' : ext,
+        font: 9,
+        color: Colors.white,
+        bold: true,
+      ),
+    );
+  }
+
+  Widget upload() {
+    return CustomPaint(
+      foregroundPainter: const _DashedFrame(10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xfff1ecdf),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        padding: const EdgeInsets.fromLTRB(8, 10, 8, 9),
+        child: Column(
+          children: [
+            InkWell(
+              onTap: add,
+              child: Column(
+                children: [
+                  FittedBox(
+                    child: line(
+                      'Загрузите книгу в формате EPUB, PDF, FB2',
+                      font: 12,
+                      bold: true,
                     ),
                   ),
-                  onPressed: busy ? null : () => load(add: !failed),
-                  icon: Icon(failed ? Icons.refresh : Icons.add),
-                  label: Text(
-                    failed ? 'Повторить' : 'Добавить книгу',
-                    style: const TextStyle(fontSize: 17),
+                  const SizedBox(height: 10),
+                  const Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Icon(
+                        Icons.description_outlined,
+                        size: 36,
+                        color: Color(0xffb39471),
+                      ),
+                      Positioned(
+                        right: -4,
+                        bottom: 0,
+                        child: Icon(
+                          Icons.arrow_circle_up_rounded,
+                          size: 19,
+                          color: Color(0xffad865c),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            card(
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.folder_open, size: 15, color: ink),
+                      SizedBox(width: 5),
+                      Text(
+                        'Выбрать файл на устройстве',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: dark,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+              ),
+              add,
+              radius: 5,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget currentBook(String e) {
+    final percent = stat(e, 3);
+    return card(
+      Padding(
+        padding: const EdgeInsets.all(9),
+        child: Row(
+          children: [
+            cover(e, 51),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  badge(e),
+                  const SizedBox(height: 3),
+                  line(title(e), bold: true, font: 13),
+                  if (field(e, 'Автор').isNotEmpty)
+                    line(field(e, 'Автор'), font: 11, color: muted),
+                  line(filename(e), font: 10, color: muted),
+                  const SizedBox(height: 5),
+                  if (percent >= 0)
+                    LinearProgressIndicator(
+                      value: percent / 100,
+                      color: orange,
+                      backgroundColor: border,
+                      minHeight: 3,
+                    ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (percent >= 0)
+                        Expanded(
+                          child: line(
+                            '$percent% прочитано',
+                            font: 10,
+                            color: muted,
+                          ),
+                        )
+                      else
+                        const Spacer(),
+                      line(
+                        'Продолжить чтение',
+                        font: 11,
+                        color: clay,
+                        bold: true,
+                      ),
+                      const Icon(Icons.chevron_right, size: 14, color: clay),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      () => open(e, read: true),
+    );
+  }
+
+  Widget shelfCard(String name, int index, int count) => card(
+    Padding(
+      padding: const EdgeInsets.all(7),
+      child: Row(
+        children: [
+          Container(
+            width: 27,
+            height: 27,
+            decoration: BoxDecoration(
+              color: index == 0
+                  ? const Color(0xfff6d8bf)
+                  : const Color(0xffeadcc7),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(
+              name == 'Избранное'
+                  ? Icons.star_rounded
+                  : name == 'Неразобранное'
+                  ? Icons.folder_rounded
+                  : Icons.menu_book_rounded,
+              size: 18,
+              color: index == 0 ? orange : const Color(0xffa58360),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                line(name, font: 11, bold: true),
+                line(countLabel(count), font: 10, color: muted),
               ],
+            ),
+          ),
+        ],
+      ),
+    ),
+    () => navigate(files: true, category: name),
+    color: sand,
+  );
+
+  Widget categories([List<String>? matches]) {
+    final names = matches ?? shelves.toList();
+    final counts = <String, int>{};
+    for (final e in books) {
+      counts.update(shelfOf(e), (n) => n + 1, ifAbsent: () => 1);
+    }
+    return LayoutBuilder(
+      builder: (_, box) => Wrap(
+        spacing: 7,
+        runSpacing: 7,
+        children: [
+          for (int i = 0; i < names.length; i++)
+            SizedBox(
+              width: (box.maxWidth - 7) / 2,
+              child: shelfCard(names[i], i, counts[names[i]] ?? 0),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String added(String e) {
+    if (stat(e, 1) == 0) return '';
+    final date = DateTime.fromMillisecondsSinceEpoch(stat(e, 1));
+    final now = DateTime.now();
+    final days = DateTime.utc(
+      now.year,
+      now.month,
+      now.day,
+    ).difference(DateTime.utc(date.year, date.month, date.day)).inDays;
+    return days == 0
+        ? 'Добавлено сегодня'
+        : days == 1
+        ? 'Добавлено вчера'
+        : '${date.day}.${date.month}.${date.year}';
+  }
+
+  Widget recent() => SizedBox(
+    height: 165,
+    child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: books.length,
+      separatorBuilder: (_, i) => const SizedBox(width: 8),
+      itemBuilder: (_, i) {
+        final e = books[i];
+        return SizedBox(
+          width: 101,
+          child: card(
+            Padding(
+              padding: const EdgeInsets.all(7),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Stack(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4, top: 4),
+                        child: cover(e, 49),
+                      ),
+                      badge(e),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  line(title(e), font: 11, lines: 2, bold: true),
+                  if (field(e, 'Автор').isNotEmpty)
+                    line(field(e, 'Автор'), font: 10, color: muted),
+                  const Spacer(),
+                  line(added(e), font: 9, color: muted),
+                ],
+              ),
+            ),
+            () => open(e),
+          ),
+        );
+      },
+    ),
+  );
+
+  Widget fileRow(String e) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: card(
+      Padding(
+        padding: const EdgeInsets.all(9),
+        child: Row(
+          children: [
+            cover(e, 44),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  line(title(e), font: 14, lines: 2, bold: true),
+                  if (field(e, 'Автор').isNotEmpty)
+                    line(field(e, 'Автор'), color: muted),
+                  const SizedBox(height: 4),
+                  badge(e),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Удалить книгу',
+              onPressed: busy ? null : () => removeBook(e),
+              icon: const Icon(Icons.delete_outline, color: clay),
+            ),
+          ],
+        ),
+      ),
+      () => open(e),
+    ),
+  );
+
+  Widget header() {
+    final total = books.fold<int>(0, (n, e) => n + stat(e, 0));
+    return Row(
+      children: [
+        if (allFiles)
+          IconButton(
+            icon: const Icon(Icons.arrow_back_ios_new, size: 16),
+            onPressed: () => navigate(),
+          ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  allFiles
+                      ? shelf ?? 'Все файлы'
+                      : shelvesPage
+                      ? 'Мои полки'
+                      : 'Ваша Библиотека',
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    color: clay,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 21,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 3),
+              InkWell(
+                onTap: () => wip('Синхронизация'),
+                child: Row(
+                  children: [
+                    const Icon(Icons.cloud_outlined, size: 12, color: muted),
+                    const SizedBox(width: 3),
+                    Expanded(
+                      child: line(
+                        'Локально · ${countLabel(books.length)}${total > 0 ? ' (${size(total)})' : ''}',
+                        font: 10,
+                        color: muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: orange,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(0, 26),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
+          onPressed: busy
+              ? null
+              : shelvesPage
+              ? createShelf
+              : add,
+          icon: const Icon(Icons.add, size: 14),
+          label: Text(
+            shelvesPage ? 'Создать полку' : 'Добавить книгу',
+            style: const TextStyle(fontSize: 11),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget searchBox() => Row(
+    children: [
+      Expanded(
+        child: SizedBox(
+          height: 30,
+          child: TextField(
+            controller: search,
+            onChanged: (_) => setState(() {}),
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0xfffffcf5),
+              hintText: 'Поиск по вашим файлам и полкам…',
+              hintStyle: const TextStyle(fontSize: 11, color: muted),
+              prefixIcon: const Icon(Icons.search, color: muted, size: 17),
+              prefixIconConstraints: const BoxConstraints(minWidth: 30),
+              suffixIcon: search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.clear, size: 15),
+                      onPressed: () => setState(search.clear),
+                    ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 6),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: const BorderSide(color: border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: const BorderSide(color: orange),
+              ),
             ),
           ),
         ),
       ),
-    ),
+      const SizedBox(width: 7),
+      card(
+        const Padding(
+          padding: EdgeInsets.all(7),
+          child: Icon(Icons.tune, size: 18, color: ink),
+        ),
+        () => wip('Фильтры'),
+        radius: 6,
+      ),
+    ],
   );
+
+  Widget bottom() {
+    Widget item(
+      String label,
+      IconData icon,
+      VoidCallback tap, {
+      bool active = false,
+      bool plus = false,
+    }) => Expanded(
+      child: InkWell(
+        onTap: tap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (plus)
+              Container(
+                width: 38,
+                height: 38,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: orange,
+                  boxShadow: [
+                    BoxShadow(color: Color(0x33a55332), blurRadius: 5),
+                  ],
+                ),
+                child: const Icon(Icons.add, color: Colors.white),
+              )
+            else
+              Icon(icon, size: 23, color: active ? orange : muted),
+            const SizedBox(height: 3),
+            FittedBox(
+              child: line(
+                label,
+                font: 10,
+                color: active ? clay : muted,
+                bold: active,
+              ),
+            ),
+            const SizedBox(height: 9),
+          ],
+        ),
+      ),
+    );
+    return Material(
+      color: paper,
+      child: Container(
+        height: 66,
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: border)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            item(
+              'Главная',
+              Icons.home_rounded,
+              () => navigate(),
+              active: !shelvesPage && !allFiles,
+            ),
+            item(
+              'Полки',
+              Icons.library_books_outlined,
+              () => navigate(showShelves: true),
+              active: shelvesPage,
+            ),
+            item('Добавить', Icons.add, add, plus: true),
+            item(
+              'Статистика',
+              Icons.bar_chart_rounded,
+              () => wip('Статистика'),
+            ),
+            item('Настройки', Icons.settings_outlined, () => wip('Настройки')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showingFiles = allFiles || query.isNotEmpty;
+    final matchingShelves = query.isNotEmpty && shelf == null
+        ? shelves.where((name) => name.toLowerCase().contains(query)).toList()
+        : <String>[];
+    final filtered = showingFiles
+        ? books
+              .where(
+                (e) =>
+                    (shelf == null || shelfOf(e) == shelf) &&
+                    [
+                      filename(e),
+                      title(e),
+                      field(e, 'Автор'),
+                      shelfOf(e),
+                    ].any((v) => v.toLowerCase().contains(query)),
+              )
+              .toList()
+        : <String>[];
+    String? last;
+    for (final e in books) {
+      if (stat(e, 2) > (last == null ? 0 : stat(last, 2))) last = e;
+    }
+    return PopScope(
+      canPop: !allFiles && !shelvesPage && query.isEmpty,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) navigate();
+      },
+      child: Scaffold(
+        backgroundColor: paper,
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: CustomScrollView(
+                      controller: scroll,
+                      slivers: [
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                header(),
+                                const SizedBox(height: 10),
+                                searchBox(),
+                                const SizedBox(height: 12),
+                                if (failed)
+                                  TextButton(
+                                    onPressed: load,
+                                    child: const Text('Повторить'),
+                                  )
+                                else if (busy)
+                                  const LinearProgressIndicator(color: orange)
+                                else if (showingFiles) ...[
+                                  if (matchingShelves.isNotEmpty) ...[
+                                    categories(matchingShelves),
+                                    const SizedBox(height: 10),
+                                  ],
+                                  if (filtered.isEmpty &&
+                                      matchingShelves.isEmpty)
+                                    Center(
+                                      child: Text(
+                                        query.isEmpty
+                                            ? 'На полке пока нет книг'
+                                            : 'Ничего не найдено',
+                                      ),
+                                    ),
+                                ] else if (shelvesPage) ...[
+                                  categories(),
+                                  heading(
+                                    'Все файлы',
+                                    action: 'Открыть →',
+                                    tap: () => navigate(files: true),
+                                  ),
+                                  if (books.isNotEmpty) recent(),
+                                ] else ...[
+                                  if (books.isEmpty) upload(),
+                                  if (books.isEmpty)
+                                    heading('Добавьте первую книгу'),
+                                  if (last != null) ...[
+                                    heading('Сейчас читаю'),
+                                    currentBook(last),
+                                  ],
+                                  heading(
+                                    'Мои полки',
+                                    action: '＋ Создать',
+                                    tap: createShelf,
+                                  ),
+                                  categories(),
+                                  const SizedBox(height: 7),
+                                  Center(
+                                    child: line(
+                                      'Всего полок: ${shelves.length} · ${countLabel(books.length)}',
+                                      font: 10,
+                                      color: muted,
+                                    ),
+                                  ),
+                                  heading(
+                                    'Недавно добавленные',
+                                    action: 'Все файлы →',
+                                    tap: () => navigate(files: true),
+                                  ),
+                                  if (books.isNotEmpty) recent(),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (showingFiles && !busy && !failed)
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(horizontal: 13),
+                            sliver: SliverList.builder(
+                              itemCount: filtered.length,
+                              itemBuilder: (_, i) => fileRow(filtered[i]),
+                            ),
+                          ),
+                        const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                      ],
+                    ),
+                  ),
+                  if (MediaQuery.viewInsetsOf(context).bottom == 0) bottom(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

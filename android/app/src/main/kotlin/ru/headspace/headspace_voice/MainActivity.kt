@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity() {
     private val positions by lazy { getSharedPreferences("reading", MODE_PRIVATE) }
     private val descriptions by lazy { getSharedPreferences("descriptions", MODE_PRIVATE) }
     private fun coverFile(id: String) = File(filesDir, "cover-$id.jpg")
+    private fun textEdits(id: String) = android.util.AtomicFile(File(filesDir, "edits-$id.json"))
     private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
@@ -94,6 +95,30 @@ class MainActivity : FlutterActivity() {
                 "brightness" -> {
                     adjustBrightness(call.arguments as? Double)
                     result.success(window.attributes.screenBrightness.toDouble())
+                }
+                "shelves" -> {
+                    val names = positions.getStringSet("shelves", emptySet()).orEmpty().toMutableSet()
+                    val name = call.arguments as? String
+                    if (!name.isNullOrBlank() && names.add(name)) {
+                        positions.edit().putStringSet("shelves", names).apply()
+                    }
+                    result.success(names.sorted())
+                }
+                "libraryInfo" -> reader.execute {
+                    try {
+                        val info = checkNotNull(library.listFiles()).filter { it.isDirectory }.associate { dir ->
+                            val id = dir.name
+                            id to listOf(
+                                dir.listFiles()?.singleOrNull()?.length() ?: 0L,
+                                dir.lastModified(),
+                                positions.getLong("read:$id", if (positions.contains(id)) 1L else 0L),
+                                positions.getInt("percent:$id", -1).toLong()
+                            )
+                        }
+                        runOnUiThread { result.success(info) }
+                    } catch (_: Exception) {
+                        runOnUiThread { result.error("info", "Не удалось получить данные книг", null) }
+                    }
                 }
                 "list" -> reader.execute {
                     try {
@@ -196,10 +221,15 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     result.error("bookmarks", "Не удалось обновить закладки", null)
                 }
-                "position", "save" -> try {
+                "position", "save", "progress" -> try {
                     val id = checkNotNull(call.argument<String>("id"))
                     require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
-                    if (call.method == "save") {
+                    if (call.method == "progress") {
+                        val percent = checkNotNull(call.argument<Int>("percent"))
+                        positions.edit().putLong("read:$id", System.currentTimeMillis())
+                            .putInt("percent:$id", percent).apply()
+                        result.success(null)
+                    } else if (call.method == "save") {
                         val point = checkNotNull(call.argument<String>("point"))
                         positions.edit().putString(id, point).apply()
                         result.success(null)
@@ -208,6 +238,37 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (_: Exception) {
                     result.error("position", "Не удалось получить позицию", null)
+                }
+                "textEdits" -> {
+                    val id = call.argument<String>("id")
+                    val changes = call.argument<String>("changes")
+                    reader.execute {
+                        try {
+                            require(id != null && id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                            check(File(library, id).isDirectory)
+                            val file = textEdits(id)
+                            if (changes != null) {
+                                val stream = file.startWrite()
+                                try {
+                                    stream.write(changes.toByteArray())
+                                    file.finishWrite(stream)
+                                } catch (e: Exception) {
+                                    file.failWrite(stream)
+                                    throw e
+                                }
+                            }
+                            val saved = try {
+                                file.readFully().decodeToString()
+                            } catch (e: java.io.FileNotFoundException) {
+                                if (changes != null || file.baseFile.exists()) throw e
+                                "{}"
+                            }
+                            check(changes == null || changes == saved)
+                            runOnUiThread { result.success(saved) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("textEdits", "Ошибка доступа к правкам книги", null) }
+                        }
+                    }
                 }
                 "open", "page", "pdfText" -> {
                     val id = call.argument<String>("id")
@@ -239,6 +300,8 @@ class MainActivity : FlutterActivity() {
                     val book = checkNotNull(folder.listFiles()).single()
                     check(book.isFile && book.delete())
                     folder.delete()
+                    textEdits(id).delete()
+                    positions.edit().remove("read:$id").remove("percent:$id").apply()
                     positions.edit().remove(id).remove("bookmarks:$id").remove("quotes:$id").apply()
                     descriptions.edit().remove(id).apply()
                     coverFile(id).delete()

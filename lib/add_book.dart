@@ -3,7 +3,13 @@ part of 'main.dart';
 /// Edits a staged Android file before it becomes a library entry.
 /// (Позволяет изменить сведения о временном файле Android до записи в библиотеку.)
 class AddBook extends StatefulWidget {
-  const AddBook({super.key, required this.file, required this.shelves});
+  const AddBook({
+    super.key,
+    required this.file,
+    required this.shelves,
+    this.initialShelf,
+  });
+  final String? initialShelf;
   final Map<String, dynamic> file;
   final Set<String> shelves;
   @override
@@ -22,7 +28,7 @@ class _AddBookState extends State<AddBook> {
   static const title = 'Полное название';
   late Map<String, dynamic> file = widget.file;
   late final shelves = {...widget.shelves};
-  String shelf = 'Неразобранное';
+  late String shelf = widget.initialShelf ?? 'Неразобранное';
   final fields = <String, String>{};
   Uint8List? embedded, custom;
   bool busy = false, loading = true;
