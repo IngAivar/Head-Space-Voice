@@ -7,8 +7,10 @@ class AddBook extends StatefulWidget {
     super.key,
     required this.file,
     required this.shelves,
+    required this.navigation,
     this.initialShelf,
   });
+  final Widget Function(VoidCallback pick) navigation;
   final String? initialShelf;
   final Map<String, dynamic> file;
   final Set<String> shelves;
@@ -20,11 +22,8 @@ class AddBook extends StatefulWidget {
 /// (Хранит поля формы, выбранную полку и обложку в одном черновике.)
 class _AddBookState extends State<AddBook> {
   static const channel = MethodChannel('books');
-  static const orange = Color(0xffda7946),
-      paper = Color(0xfffaf5eb),
-      sand = Color(0xfff2ecdf),
-      line = Color(0xffd1c5b4),
-      brown = Color(0xff9f805e);
+  Color get line => border;
+  Color get brown => muted;
   static const title = 'Полное название';
   late Map<String, dynamic> file = widget.file;
   late final shelves = {...widget.shelves};
@@ -70,22 +69,23 @@ class _AddBookState extends State<AddBook> {
         'ISBN': '',
       });
     embedded = custom = null;
+    var info = Map<String, String>.from(file['metadata'] as Map? ?? {});
     if (format == 'FB2' || format == 'EPUB') {
       try {
-        final info = await compute(readDetails, path);
-        for (final e in info.entries) {
-          if (e.value.trim().isNotEmpty) fields[e.key] = e.value.trim();
-        }
-        if (file['duplicate'] == true &&
-            fields[title] != name.substring(0, dot)) {
-          final suffix = RegExp(r' \(\d+\)$')
-              .firstMatch(name.substring(0, dot));
-          if (suffix != null) fields[title] = fields[title]! + suffix[0]!;
-        }
+        info = await compute(readDetails, path);
+        embedded = await compute(readCover, path);
       } catch (_) {
-        // A missing metadata section still permits manual entry.
+        // Keep the draft editable even when the file has incomplete metadata.
       }
-      embedded = await compute(readCover, path);
+    }
+    for (final e in info.entries) {
+      if (fields.containsKey(e.key) && e.value.trim().isNotEmpty) {
+        fields[e.key] = e.value.trim();
+      }
+    }
+    if (file['duplicate'] == true && fields[title] != name.substring(0, dot)) {
+      final suffix = RegExp(r' \(\d+\)$').firstMatch(name.substring(0, dot));
+      if (suffix != null) fields[title] = fields[title]! + suffix[0]!;
     }
     if (mounted) setState(() => loading = false);
   }
@@ -213,7 +213,7 @@ class _AddBookState extends State<AddBook> {
   Widget field(String key, {String? label, String? hint, int lines = 1}) {
     final outline = OutlineInputBorder(
       borderRadius: BorderRadius.circular(7),
-      borderSide: const BorderSide(color: line),
+      borderSide: BorderSide(color: line),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -237,7 +237,7 @@ class _AddBookState extends State<AddBook> {
             isDense: true,
             hintText: hint,
             filled: true,
-            fillColor: const Color(0xfffffbf4),
+            fillColor: currentTheme.surface,
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 10,
               vertical: 9,
@@ -259,8 +259,8 @@ class _AddBookState extends State<AddBook> {
     onPressed: busy || loading ? null : action,
     style: FilledButton.styleFrom(
       backgroundColor: orange,
-      foregroundColor: Colors.white,
-      minimumSize: Size(0, large ? 41 : 30),
+      foregroundColor: currentTheme.onButton,
+      minimumSize: Size(0, large ? 46 : 34),
       padding: EdgeInsets.symmetric(horizontal: large ? 14 : 10),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -290,7 +290,7 @@ class _AddBookState extends State<AddBook> {
 
   Widget cover() {
     final bytes = custom ?? embedded;
-    const prompt = Column(
+    final prompt = Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Icon(Icons.image_outlined, color: brown, size: 25),
@@ -308,8 +308,8 @@ class _AddBookState extends State<AddBook> {
         onTap: () => choose(cover: true),
         child: dashed(
           SizedBox(
-            width: 84,
-            height: 128,
+            width: 92,
+            height: 144,
             child: bytes == null
                 ? prompt
                 : ClipRRect(
@@ -342,14 +342,18 @@ class _AddBookState extends State<AddBook> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: active ? const Color(0xfffae7d6) : null,
+          color: active ? currentTheme.selected : null,
           borderRadius: BorderRadius.circular(24),
           border: add ? null : Border.all(color: active ? orange : line),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: active ? orange : brown),
+            Icon(
+              active ? Icons.check_circle : icon,
+              size: 16,
+              color: active ? orange : brown,
+            ),
             const SizedBox(width: 5),
             Flexible(child: Text(name, style: const TextStyle(fontSize: 12))),
           ],
@@ -361,61 +365,9 @@ class _AddBookState extends State<AddBook> {
 
   Widget navigation() => SafeArea(
     top: false,
-    child: Container(
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: line)),
-      ),
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        children: [
-          for (final (label, icon) in [
-            ('Главная', Icons.home),
-            ('Полки', Icons.library_books_outlined),
-            ('Добавить', Icons.add),
-            ('Статистика', Icons.bar_chart),
-            ('Настройки', Icons.settings_outlined),
-          ])
-            Expanded(
-              child: InkWell(
-                onTap: label == 'Главная' && !busy
-                    ? () => Navigator.pop(context)
-                    : null,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon == Icons.add)
-                      Transform.translate(
-                        offset: const Offset(0, -9),
-                        child: const CircleAvatar(
-                          radius: 20,
-                          backgroundColor: orange,
-                          child: Icon(Icons.add, color: Colors.white),
-                        ),
-                      )
-                    else
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10, bottom: 5),
-                        child: Icon(
-                          icon,
-                          color: icon == Icons.home ? orange : Colors.black45,
-                          size: 25,
-                        ),
-                      ),
-                    FittedBox(
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: icon == Icons.home ? orange : Colors.black54,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
+    child: AbsorbPointer(
+      absorbing: busy || loading,
+      child: widget.navigation(choose),
     ),
   );
 
@@ -425,7 +377,7 @@ class _AddBookState extends State<AddBook> {
     return PopScope(
       canPop: !busy,
       child: Scaffold(
-        backgroundColor: paper,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           backgroundColor: paper,
           scrolledUnderElevation: 0,
@@ -442,7 +394,7 @@ class _AddBookState extends State<AddBook> {
             'Добавить книгу',
             style: TextStyle(
               fontFamily: 'serif',
-              color: const Color(0xff864c31),
+              color: currentTheme.accent,
               fontSize: compact ? 16 : 19,
               fontWeight: FontWeight.w600,
             ),
@@ -458,7 +410,7 @@ class _AddBookState extends State<AddBook> {
             ? null
             : navigation(),
         body: loading
-            ? const Center(child: CircularProgressIndicator(color: orange))
+            ? Center(child: CircularProgressIndicator(color: orange))
             : SafeArea(
                 bottom: false,
                 child: AbsorbPointer(
@@ -488,28 +440,10 @@ class _AddBookState extends State<AddBook> {
                               ),
                               child: Column(
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.upload_file_outlined,
                                     color: brown,
-                                    size: 41,
-                                  ),
-                                  const SizedBox(height: 7),
-                                  const Text(
-                                    'Загрузить другой файл книги',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 15,
-                                    ),
-                                  ),
-                                  const Text(
-                                    'EPUB, PDF, FB2 и другие форматы',
-                                    style: TextStyle(fontSize: 12, color: ink),
-                                  ),
-                                  const SizedBox(height: 11),
-                                  button(
-                                    'Выбрать файл на устройстве',
-                                    choose,
-                                    icon: Icons.folder_open,
+                                    size: 32,
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
@@ -517,10 +451,22 @@ class _AddBookState extends State<AddBook> {
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      fontSize: 11,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
                                       color: ink,
                                     ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'EPUB, PDF, FB2 и другие форматы',
+                                    style: TextStyle(fontSize: 12, color: ink),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  button(
+                                    'Выбрать другой файл',
+                                    choose,
+                                    icon: Icons.folder_open,
                                   ),
                                 ],
                               ),
@@ -571,7 +517,7 @@ class _AddBookState extends State<AddBook> {
                                   shape: const Border(),
                                   collapsedShape: const Border(),
                                   dense: true,
-                                  title: const Text(
+                                  title: Text(
                                     'Подробные сведения',
                                     style: TextStyle(fontSize: 13, color: ink),
                                   ),
@@ -635,7 +581,7 @@ class _DashedFrame extends CustomPainter {
         RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)),
       );
     final paint = Paint()
-      ..color = const Color(0xffc7b9a6)
+      ..color = currentTheme.line
       ..style = PaintingStyle.stroke;
     for (final metric in path.computeMetrics()) {
       for (double i = 0; i < metric.length; i += 6) {

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:headspace_voice/main.dart';
+import 'package:headspace_voice/reading_theme.dart';
 
 void main() {
   testWidgets('Заглушки и поиск по библиотеке на узком экране', (tester) async {
@@ -21,17 +22,63 @@ void main() {
         return null;
       },
     );
-    await tester.pumpWidget(const MaterialApp(home: Library()));
+    addTearDown(() => appTheme.value = ReadingTheme.cream);
+    await tester.pumpWidget(const HeadspaceApp());
     await tester.pumpAndSettle();
     expect(find.text('42% прочитано'), findsOneWidget);
-    for (final item in ['Статистика', 'Настройки']) {
+    await tester.tap(find.text('Статистика'));
+    await tester.pumpAndSettle();
+    expect(find.text('Статистика чтения'), findsOneWidget);
+    for (final item in ['Месяц', 'Год', 'Все время', 'Неделя']) {
       await tester.tap(find.text(item));
       await tester.pumpAndSettle();
-      expect(find.text('В разработке'), findsOneWidget);
-      expect(find.byType(Image), findsOneWidget);
-      await tester.tap(find.text('Понятно'));
-      await tester.pumpAndSettle();
+      expect(find.text('0 стр.'), findsOneWidget);
     }
+    await tester.tap(find.byTooltip('Цели чтения'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).last, '12');
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 из 12'), findsOneWidget);
+    await tester.tap(find.text('Главная'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Настройки'));
+    await tester.pumpAndSettle();
+    expect(find.text('Синхронизация с облаком'), findsNothing);
+    expect(find.text('Импорт и синхронизация'), findsNothing);
+    await tester.ensureVisible(find.text('Тема приложения'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Тема приложения'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сепия'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сепия'), findsOneWidget);
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+      ReadingTheme.sepia.page,
+    );
+    await tester.tap(find.text('Тема приложения'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Тёмная'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Тема приложения'))).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(find.text('Главная'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+      ReadingTheme.dark.page,
+    );
+    await tester.tap(find.text('Статистика'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+      ReadingTheme.dark.page,
+    );
+    await tester.tap(find.text('Главная'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'кни');
     await tester.pumpAndSettle();
     expect(find.text('Книга'), findsOneWidget);
@@ -123,8 +170,13 @@ void main() {
             return saved;
           case 'add':
             return {
-              'path': '/draft.txt',
-              'name': 'Книга.txt',
+              'path': '/draft.pdf',
+              'name': 'Книга.pdf',
+              'metadata': {
+                'Полное название': 'Из файла',
+                'Автор': 'Первый автор',
+                'Аннотация': 'Описание книги',
+              },
               'duplicate': false,
             };
           case 'discardImport':
@@ -144,10 +196,19 @@ void main() {
     }
 
     await tap(find.text('Добавить книгу'));
+    expect(find.text('Из файла'), findsOneWidget);
+    expect(find.text('Первый автор'), findsOneWidget);
+    expect(find.text('Описание книги'), findsOneWidget);
+    await tap(find.text('Настройки'));
+    await tap(find.text('Выйти'));
+    expect(find.text('В разработке'), findsOneWidget);
+    await tap(find.text('Понятно'));
+    await tap(find.text('Настройки').last);
     await tap(find.byTooltip('Отмена'));
     expect(discarded, 1);
     expect(saved, isEmpty);
     await tap(find.text('Добавить книгу'));
+    await tester.enterText(find.byKey(const ValueKey('Автор')), 'Новый автор');
     await tester.enterText(find.byType(TextFormField).first, ' ');
     await tap(find.text('Сохранить'));
     expect(find.text('Введите название'), findsOneWidget);
@@ -159,6 +220,8 @@ void main() {
     expect(saved, isEmpty);
     await tap(find.text('Добавить в библиотеку'));
     expect(saved['id'], contains('Избранное'));
+    expect(saved['id'], contains('Новый автор'));
+    expect(saved['id'], contains('Описание книги'));
     expect(find.text('Новая книга'), findsOneWidget);
   });
   testWidgets('Копирование и удаление требуют подтверждения', (tester) async {

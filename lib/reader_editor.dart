@@ -46,10 +46,10 @@ class _TextEditorState extends State<_TextEditor> {
   Widget build(BuildContext context) => PopScope(
     canPop: !saving,
     child: Scaffold(
-      backgroundColor: const Color(0xfffff8ef),
+      backgroundColor: currentTheme.page,
       appBar: AppBar(
         backgroundColor: _panelColor,
-        shape: const Border(bottom: _panelLine),
+        shape: Border(bottom: _panelLine),
         automaticallyImplyLeading: false,
         titleSpacing: 8,
         title: TextButton(
@@ -96,7 +96,7 @@ class _TextEditorState extends State<_TextEditor> {
           fontSize: widget.fontSize + (heading ? 2 : 0),
           height: 1.45,
           fontWeight: heading ? FontWeight.bold : FontWeight.normal,
-          color: const Color(0xff402d23),
+          color: currentTheme.text,
         ),
         decoration: const InputDecoration.collapsed(hintText: 'Абзац'),
         onChanged: (text) {

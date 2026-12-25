@@ -87,6 +87,8 @@ void main() {
       'OPS/book.opf',
       '<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>'
           '<dc:title>Book</dc:title><dc:creator>Author</dc:creator>'
+          '<dc:identifier>urn:uuid:abc</dc:identifier>'
+          '<dc:identifier>urn:isbn:9780306406157</dc:identifier>'
           '<meta name="calibre:series" content="Cycle"/>'
           '<dc:description>&lt;p&gt;Summary&lt;/p&gt;</dc:description></metadata>'
           '<manifest><item id="a" href="a.xhtml"/><item id="b" href="b.xhtml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
@@ -102,6 +104,7 @@ void main() {
     expect(parseBook(file.path).details, {
       'Полное название': 'Book',
       'Автор': 'Author',
+      'ISBN': '9780306406157',
       'Серия': 'Cycle',
       'Аннотация': 'Summary',
     });

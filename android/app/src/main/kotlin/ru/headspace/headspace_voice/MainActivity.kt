@@ -36,6 +36,19 @@ class MainActivity : FlutterActivity() {
         window.attributes = params
     }
 
+    private var notificationReply: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 317) {
+            val enabled = results.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
+            positions.edit().putBoolean("reminder", enabled).apply()
+            scheduleReading(this, enabled)
+            notificationReply?.success(enabled)
+            notificationReply = null
+        }
+    }
+
     override fun onDestroy() {
         draft?.file?.delete()
         reader.shutdownNow()
@@ -95,6 +108,67 @@ class MainActivity : FlutterActivity() {
                 "brightness" -> {
                     adjustBrightness(call.arguments as? Double)
                     result.success(window.attributes.screenBrightness.toDouble())
+                }
+                "preferences" -> {
+                    val json = call.arguments as? String
+                    if (json != null) positions.edit().putString("preferences", json).apply()
+                    result.success(positions.getString("preferences", "{}"))
+                }
+                "settingsInfo" -> {
+                    val stats = getSharedPreferences("readingStats", MODE_PRIVATE)
+                    val enabled = getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+                    result.success(mapOf(
+                        "version" to packageManager.getPackageInfo(packageName, 0).versionName,
+                        "path" to library.path,
+                        "reminder" to (enabled && positions.getBoolean("reminder", false)),
+                        "goal" to stats.getInt("goal", 30),
+                        "minutes" to stats.getInt("minutes", 30)
+                    ))
+                }
+                "reminder" -> {
+                    val enabled = call.arguments == true
+                    if (enabled && android.os.Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        notificationReply = result
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 317)
+                    } else {
+                        val allowed = enabled && getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()
+                        positions.edit().putBoolean("reminder", allowed).apply()
+                        scheduleReading(this, allowed)
+                        result.success(allowed)
+                    }
+                }
+                "readingStats" -> {
+                    val stats = getSharedPreferences("readingStats", MODE_PRIVATE)
+                    val day = call.argument<String>("day")
+                    val goal = call.argument<Int>("goal")
+                    when {
+                        day != null -> {
+                            val id = requireNotNull(call.argument<String>("id"))
+                            val entries = org.json.JSONObject(stats.getString(day, "{}")!!)
+                            val entry = entries.optJSONObject(id) ?: org.json.JSONObject()
+                            for (key in listOf("seconds", "pages")) {
+                                entry.put(key, entry.optInt(key) + (call.argument<Int>(key) ?: 0))
+                            }
+                            if (call.argument<Boolean>("finished") == true) entry.put("finished", true)
+                            entries.put(id, entry)
+                            stats.edit().putString(day, entries.toString()).apply()
+                            result.success(null)
+                        }
+                        goal != null -> {
+                            stats.edit().putInt("goal", goal).putInt("minutes", call.argument<Int>("minutes")!!).apply()
+                            result.success(null)
+                        }
+                        else -> result.success(stats.all)
+                    }
+                }
+                "shareStats" -> {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, call.arguments as String)
+                    }
+                    startActivity(Intent.createChooser(share, "Статистика чтения"))
+                    result.success(null)
                 }
                 "shelves" -> {
                     val names = positions.getStringSet("shelves", emptySet()).orEmpty().toMutableSet()
@@ -401,13 +475,16 @@ class MainActivity : FlutterActivity() {
             val error = try { importBook(uri) } catch (_: Exception) {
                 "Не удалось сохранить книгу. Проверьте файл и свободное место."
             }
+            val item = draft
+            val metadata = if (error == null && item != null && item.target.extension.equals("pdf", true)) {
+                try { pdfMetadata(applicationContext, item.file) } catch (_: Exception) { emptyMap() }
+            } else emptyMap()
             runOnUiThread {
-                val item = draft
                 if (error != null) reply.error("import", error, null)
                 else if (item == null || isDestroyed) item?.file?.delete()
                 else reply.success(mapOf(
                     "path" to item.file.path, "name" to item.target.name,
-                    "duplicate" to item.duplicate
+                    "duplicate" to item.duplicate, "metadata" to metadata
                 ))
             }
         }

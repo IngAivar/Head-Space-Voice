@@ -368,10 +368,24 @@ BookText parseBook(String path, {bool metadataOnly = false}) {
                     '#${collection?.getAttribute('id')}',
           )
           .firstOrNull;
+      final isbnPrefix = RegExp(r'^(?:urn:)?isbn:', caseSensitive: false);
+      final isbn = fields('identifier')
+          .where(
+            (id) =>
+                isbnPrefix.hasMatch(id.innerText.trim()) ||
+                id.attributes.any(
+                  (a) =>
+                      a.name.local == 'scheme' &&
+                      a.value.toLowerCase() == 'isbn',
+                ),
+          )
+          .firstOrNull;
       final description = values('description');
       details.addAll({
         'Полное название': values('title'),
         'Автор': values('creator'),
+        if (isbn != null)
+          'ISBN': isbn.innerText.trim().replaceFirst(isbnPrefix, '').trim(),
         'Серия': _seriesName(
           collection?.innerText ?? calibre('series'),
           collection == null ? calibre('series_index') : position?.innerText,

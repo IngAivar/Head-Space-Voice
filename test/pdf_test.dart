@@ -22,6 +22,7 @@ void main() {
   var saved = '4:0';
   var detailed = 0;
   var scan = false;
+  String preferences = '{}';
   Future<void> start(WidgetTester tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -33,6 +34,9 @@ void main() {
       call,
     ) async {
       switch (call.method) {
+        case 'preferences':
+          if (call.arguments != null) preferences = call.arguments as String;
+          return preferences;
         case 'quotes':
           return quotes;
         case 'addQuote':
@@ -123,7 +127,27 @@ void main() {
     final anchor = saved;
     expect(anchor, startsWith('4:'));
     expect(anchor, isNot('4:0'));
+    final before = tester.widget<Text>(find.textContaining('Стр.')).data;
     await press('Размер текста');
+    for (final theme in ['Сепия', 'Белая', 'Тёмная']) {
+      await press(theme);
+      expect(jsonDecode(preferences)['theme'], theme);
+      expect(tester.widget<Text>(find.textContaining('Стр.')).data, before);
+      expect(saved, anchor);
+    }
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+      const Color(0xff202124),
+    );
+    expect(
+      tester.widget<AppBar>(find.byType(AppBar)).backgroundColor,
+      const Color(0xff292a2e),
+    );
+    final paints = tester
+        .widgetList<CustomPaint>(find.byType(CustomPaint))
+        .map((p) => p.painter)
+        .whereType<SheetPainter>();
+    expect(paints.first.textColor, const Color(0xffe6dfd3));
     await tester.tap(find.text('14'));
     await tester.pumpAndSettle();
     final location = tester.widget<Text>(find.textContaining('Стр.')).data!;
@@ -132,6 +156,19 @@ void main() {
     await choose('PDF без полей', 'Текст книги');
     expect(find.text(location), findsOneWidget);
     expect(saved, anchor);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Reader(key: ValueKey('other'), id: 'b', title: 'Другая книга'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<AppBar>(find.byType(AppBar)).backgroundColor,
+      const Color(0xff292a2e),
+    );
+    await press('Тема чтения');
+    await press('Тёплая кремовая');
+    expect(jsonDecode(preferences)['theme'], 'Тёплая кремовая');
   });
 
   testWidgets('Редактор недоступен во всех режимах PDF', (tester) async {

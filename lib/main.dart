@@ -6,27 +6,49 @@ import 'package:flutter/foundation.dart' show compute;
 
 import 'cover.dart';
 import 'reader.dart';
+import 'reading_theme.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 part 'book_details.dart';
 part 'add_book.dart';
+part 'statistics.dart';
+part 'settings.dart';
 
-const clay = Color(0xffaa5035);
-const ink = Color(0xff492f24);
-const border = Color(0xffe6d6c3);
+Color get clay => currentTheme.accent;
+Color get ink => currentTheme.text;
+Color get border => currentTheme.line;
+Color get paper => currentTheme.page;
+Color get sand => currentTheme.panel;
+Color get muted => currentTheme.muted;
+Color get orange => currentTheme.button;
 
-void main() => runApp(
-  MaterialApp(
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      scaffoldBackgroundColor: const Color(0xfffff8ef),
-      colorScheme: ColorScheme.fromSeed(seedColor: clay),
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final saved = await const MethodChannel('books')
+      .invokeMethod<String>('preferences');
+  if (saved != null) {
+    appTheme.value = ReadingTheme.from(jsonDecode(saved)['theme']);
+  }
+  runApp(const HeadspaceApp());
+}
+
+/// Updates the Material palette without replacing the open navigation stack.
+/// (Меняет палитру Material с сохранением открытых экранов.)
+class HeadspaceApp extends StatelessWidget {
+  const HeadspaceApp({super.key});
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<ReadingTheme>(
+    valueListenable: appTheme,
+    builder: (_, choice, child) => MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: choice.material,
+      themeAnimationDuration: Duration.zero,
+      home: const Library(),
     ),
-    home: const Library(),
-  ),
-);
+  );
+}
 
 /// Shows the library and imports books through the Android picker.
 /// (Экран библиотеки с импортом книг через системный диалог Android.)
@@ -89,7 +111,7 @@ class _LibraryState extends State<Library> {
 
   Widget coverImage(Future<Uint8List?> cover, {bool small = false}) {
     final placeholder = ColoredBox(
-      color: Color(0xfff3e7d8),
+      color: currentTheme.panel,
       child: Center(
         child: Icon(
           Icons.book_outlined,
@@ -192,6 +214,7 @@ class _LibraryState extends State<Library> {
                   file: file,
                   shelves: shelves,
                   initialShelf: initialShelf,
+                  navigation: (pick) => bottom(pick: pick),
                 ),
               ),
             );
@@ -235,11 +258,6 @@ class _LibraryState extends State<Library> {
     }
   }
 
-  static const orange = Color(0xffdb7946),
-      paper = Color(0xfffaf6ec),
-      sand = Color(0xfff3ecde),
-      muted = Color(0xff786b5d),
-      dark = Color(0xff30271f);
   final search = TextEditingController();
   final scroll = ScrollController();
   bool shelvesPage = false, allFiles = false;
@@ -294,7 +312,7 @@ class _LibraryState extends State<Library> {
       title: Text(
         label,
         textAlign: TextAlign.center,
-        style: const TextStyle(
+        style: TextStyle(
           fontFamily: 'serif',
           color: ink,
           fontWeight: FontWeight.bold,
@@ -311,7 +329,7 @@ class _LibraryState extends State<Library> {
             semanticLabel: 'Кот работает за ноутбуком',
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             'В разработке',
             style: TextStyle(
               color: clay,
@@ -320,7 +338,7 @@ class _LibraryState extends State<Library> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Кот уже работает над этой функцией.',
             textAlign: TextAlign.center,
             style: TextStyle(color: muted),
@@ -446,14 +464,14 @@ class _LibraryState extends State<Library> {
   Widget card(
     Widget child,
     VoidCallback tap, {
-    Color color = const Color(0xfffffcf5),
+    Color? color,
     double radius = 9,
   }) => Material(
-    color: color,
+    color: color ?? currentTheme.surface,
     clipBehavior: Clip.antiAlias,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(radius),
-      side: const BorderSide(color: border),
+      side: BorderSide(color: border),
     ),
     child: InkWell(onTap: tap, child: child),
   );
@@ -461,7 +479,7 @@ class _LibraryState extends State<Library> {
   Widget line(
     String value, {
     double font = 12,
-    Color color = dark,
+    Color? color,
     bool bold = false,
     int lines = 1,
   }) => Text(
@@ -470,7 +488,7 @@ class _LibraryState extends State<Library> {
     overflow: TextOverflow.ellipsis,
     style: TextStyle(
       fontSize: font,
-      color: color,
+      color: color ?? ink,
       height: 1.24,
       fontWeight: bold ? FontWeight.w600 : FontWeight.normal,
     ),
@@ -528,7 +546,7 @@ class _LibraryState extends State<Library> {
       foregroundPainter: const _DashedFrame(10),
       child: Container(
         decoration: BoxDecoration(
-          color: const Color(0xfff1ecdf),
+          color: currentTheme.panel,
           borderRadius: BorderRadius.circular(10),
         ),
         padding: const EdgeInsets.fromLTRB(8, 10, 8, 9),
@@ -546,13 +564,13 @@ class _LibraryState extends State<Library> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Stack(
+                  Stack(
                     clipBehavior: Clip.none,
                     children: [
                       Icon(
                         Icons.description_outlined,
                         size: 36,
-                        color: Color(0xffb39471),
+                        color: currentTheme.muted,
                       ),
                       Positioned(
                         right: -4,
@@ -560,7 +578,7 @@ class _LibraryState extends State<Library> {
                         child: Icon(
                           Icons.arrow_circle_up_rounded,
                           size: 19,
-                          color: Color(0xffad865c),
+                          color: currentTheme.muted,
                         ),
                       ),
                     ],
@@ -570,7 +588,7 @@ class _LibraryState extends State<Library> {
             ),
             const SizedBox(height: 8),
             card(
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
@@ -583,7 +601,7 @@ class _LibraryState extends State<Library> {
                         'Выбрать файл на устройстве',
                         style: TextStyle(
                           fontSize: 11,
-                          color: dark,
+                          color: ink,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -646,7 +664,7 @@ class _LibraryState extends State<Library> {
                         color: clay,
                         bold: true,
                       ),
-                      const Icon(Icons.chevron_right, size: 14, color: clay),
+                      Icon(Icons.chevron_right, size: 14, color: clay),
                     ],
                   ),
                 ],
@@ -668,9 +686,7 @@ class _LibraryState extends State<Library> {
             width: 27,
             height: 27,
             decoration: BoxDecoration(
-              color: index == 0
-                  ? const Color(0xfff6d8bf)
-                  : const Color(0xffeadcc7),
+              color: index == 0 ? currentTheme.selected : currentTheme.selected,
               borderRadius: BorderRadius.circular(6),
             ),
             child: Icon(
@@ -680,7 +696,7 @@ class _LibraryState extends State<Library> {
                   ? Icons.folder_rounded
                   : Icons.menu_book_rounded,
               size: 18,
-              color: index == 0 ? orange : const Color(0xffa58360),
+              color: index == 0 ? orange : currentTheme.accent,
             ),
           ),
           const SizedBox(width: 6),
@@ -802,7 +818,7 @@ class _LibraryState extends State<Library> {
             IconButton(
               tooltip: 'Удалить книгу',
               onPressed: busy ? null : () => removeBook(e),
-              icon: const Icon(Icons.delete_outline, color: clay),
+              icon: Icon(Icons.delete_outline, color: clay),
             ),
           ],
         ),
@@ -832,7 +848,7 @@ class _LibraryState extends State<Library> {
                       : shelvesPage
                       ? 'Мои полки'
                       : 'Ваша Библиотека',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontFamily: 'serif',
                     color: clay,
                     fontWeight: FontWeight.bold,
@@ -845,7 +861,7 @@ class _LibraryState extends State<Library> {
                 onTap: () => wip('Синхронизация'),
                 child: Row(
                   children: [
-                    const Icon(Icons.cloud_outlined, size: 12, color: muted),
+                    Icon(Icons.cloud_outlined, size: 12, color: muted),
                     const SizedBox(width: 3),
                     Expanded(
                       child: line(
@@ -864,7 +880,7 @@ class _LibraryState extends State<Library> {
         FilledButton.icon(
           style: FilledButton.styleFrom(
             backgroundColor: orange,
-            foregroundColor: Colors.white,
+            foregroundColor: currentTheme.onButton,
             minimumSize: const Size(0, 26),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -898,10 +914,10 @@ class _LibraryState extends State<Library> {
             style: const TextStyle(fontSize: 13),
             decoration: InputDecoration(
               filled: true,
-              fillColor: const Color(0xfffffcf5),
+              fillColor: currentTheme.surface,
               hintText: 'Поиск по вашим файлам и полкам…',
-              hintStyle: const TextStyle(fontSize: 11, color: muted),
-              prefixIcon: const Icon(Icons.search, color: muted, size: 17),
+              hintStyle: TextStyle(fontSize: 11, color: muted),
+              prefixIcon: Icon(Icons.search, color: muted, size: 17),
               prefixIconConstraints: const BoxConstraints(minWidth: 30),
               suffixIcon: search.text.isEmpty
                   ? null
@@ -913,11 +929,11 @@ class _LibraryState extends State<Library> {
               contentPadding: const EdgeInsets.symmetric(vertical: 6),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(6),
-                borderSide: const BorderSide(color: border),
+                borderSide: BorderSide(color: border),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(6),
-                borderSide: const BorderSide(color: orange),
+                borderSide: BorderSide(color: orange),
               ),
             ),
           ),
@@ -925,7 +941,7 @@ class _LibraryState extends State<Library> {
       ),
       const SizedBox(width: 7),
       card(
-        const Padding(
+        Padding(
           padding: EdgeInsets.all(7),
           child: Icon(Icons.tune, size: 18, color: ink),
         ),
@@ -935,7 +951,48 @@ class _LibraryState extends State<Library> {
     ],
   );
 
-  Widget bottom() {
+  void showStatistics(VoidCallback? pick) {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => _Statistics(
+          shelves: {for (final e in books) idOf(e): shelfOf(e)},
+          formats: books.map(format).toList(),
+          navigation: bottom(pick: pick, stats: true),
+        ),
+      ),
+    );
+  }
+
+  void showSettings(VoidCallback? pick) {
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _Settings(
+          library: this,
+          navigation: bottom(pick: pick, settings: true),
+          openShelves: () {
+            Navigator.pop(context);
+            if (pick != null) Navigator.pop(context);
+            navigate(showShelves: true);
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget bottom({
+    VoidCallback? pick,
+    bool stats = false,
+    bool settings = false,
+  }) {
+    final extra = stats || settings;
+    void openLibrary({bool showShelves = false}) {
+      if (extra) Navigator.pop(context);
+      if (pick != null) Navigator.pop(context);
+      navigate(showShelves: showShelves);
+    }
+
     Widget item(
       String label,
       IconData icon,
@@ -952,14 +1009,14 @@ class _LibraryState extends State<Library> {
               Container(
                 width: 38,
                 height: 38,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: orange,
                   boxShadow: [
                     BoxShadow(color: Color(0x33a55332), blurRadius: 5),
                   ],
                 ),
-                child: const Icon(Icons.add, color: Colors.white),
+                child: Icon(Icons.add, color: currentTheme.onButton),
               )
             else
               Icon(icon, size: 23, color: active ? orange : muted),
@@ -977,36 +1034,44 @@ class _LibraryState extends State<Library> {
         ),
       ),
     );
-    return Material(
-      color: paper,
-      child: Container(
-        height: 66,
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: border)),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            item(
-              'Главная',
-              Icons.home_rounded,
-              () => navigate(),
-              active: !shelvesPage && !allFiles,
-            ),
-            item(
-              'Полки',
-              Icons.library_books_outlined,
-              () => navigate(showShelves: true),
-              active: shelvesPage,
-            ),
-            item('Добавить', Icons.add, add, plus: true),
-            item(
-              'Статистика',
-              Icons.bar_chart_rounded,
-              () => wip('Статистика'),
-            ),
-            item('Настройки', Icons.settings_outlined, () => wip('Настройки')),
-          ],
+    return ValueListenableBuilder<ReadingTheme>(
+      valueListenable: appTheme,
+      builder: (_, choice, child) => Material(
+        color: choice.page,
+        child: Container(
+          height: 66,
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: border)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              item(
+                'Главная',
+                Icons.home_rounded,
+                () => openLibrary(),
+                active: !extra && pick == null && !shelvesPage && !allFiles,
+              ),
+              item(
+                'Полки',
+                Icons.library_books_outlined,
+                () => openLibrary(showShelves: true),
+                active: !extra && pick == null && shelvesPage,
+              ),
+              item('Добавить', Icons.add, () {
+                if (extra) Navigator.pop(context);
+                (pick ?? add)();
+              }, plus: true),
+              item('Статистика', Icons.bar_chart_rounded, () {
+                if (extra) Navigator.pop(context);
+                if (!stats) showStatistics(pick);
+              }, active: stats),
+              item('Настройки', Icons.settings_outlined, () {
+                if (extra) Navigator.pop(context);
+                if (!settings) showSettings(pick);
+              }, active: settings),
+            ],
+          ),
         ),
       ),
     );
@@ -1042,7 +1107,7 @@ class _LibraryState extends State<Library> {
         if (!popped) navigate();
       },
       child: Scaffold(
-        backgroundColor: paper,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -1069,7 +1134,7 @@ class _LibraryState extends State<Library> {
                                     child: const Text('Повторить'),
                                   )
                                 else if (busy)
-                                  const LinearProgressIndicator(color: orange)
+                                  LinearProgressIndicator(color: orange)
                                 else if (showingFiles) ...[
                                   if (matchingShelves.isNotEmpty) ...[
                                     categories(matchingShelves),

@@ -8,6 +8,19 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.File
 import java.io.StringWriter
 
+internal fun pdfMetadata(context: Context, file: File): Map<String, String> {
+    PDFBoxResourceLoader.init(context)
+    val storage = MemoryUsageSetting.setupTempFileOnly().setTempDir(context.cacheDir)
+    return PDDocument.load(file, storage).use { document ->
+        val info = document.documentInformation
+        mapOf(
+            "Полное название" to info.title.orEmpty(),
+            "Автор" to info.author.orEmpty(),
+            "Аннотация" to info.subject.orEmpty()
+        )
+    }
+}
+
 /**
  * Extracts text locally and keeps empty pages aligned with the original PDF.
  * (Извлекает текст локально. Пустые листы сохраняют свои номера для перехода к оригиналу.)

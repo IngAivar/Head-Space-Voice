@@ -139,10 +139,10 @@ class _BookDetailsState extends State<BookDetails> {
       key: ValueKey((editing, current, !editing && busy)),
       initialValue: current,
       isExpanded: true,
-      dropdownColor: const Color(0xfffffcf7),
-      style: const TextStyle(fontSize: 16, color: ink),
-      icon: const Icon(Icons.expand_more, color: clay),
-      decoration: const InputDecoration(
+      dropdownColor: currentTheme.surface,
+      style: TextStyle(fontSize: 16, color: ink),
+      icon: Icon(Icons.expand_more, color: clay),
+      decoration: InputDecoration(
         labelText: 'Полка',
         border: OutlineInputBorder(),
         prefixIcon: Icon(Icons.folder_outlined, color: clay),
@@ -168,13 +168,13 @@ class _BookDetailsState extends State<BookDetails> {
   @override
   Widget build(BuildContext context) {
     final image = selected ?? replacement;
-    const heading = TextStyle(
+    final heading = TextStyle(
       fontFamily: 'serif',
       color: ink,
       fontSize: 24,
       fontWeight: FontWeight.w600,
     );
-    const fallback = Icon(Icons.book_outlined, size: 72, color: clay);
+    final fallback = Icon(Icons.book_outlined, size: 72, color: clay);
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -213,7 +213,7 @@ class _BookDetailsState extends State<BookDetails> {
                     onPressed: busy
                         ? null
                         : () => setState(() => editing = true),
-                    icon: const Icon(Icons.edit_outlined, color: clay),
+                    icon: Icon(Icons.edit_outlined, color: clay),
                   ),
                   IconButton(
                     constraints: const BoxConstraints.tightFor(
@@ -221,7 +221,7 @@ class _BookDetailsState extends State<BookDetails> {
                       height: 48,
                     ),
                     tooltip: 'Удалить книгу',
-                    icon: const Icon(Icons.delete_outline, color: clay),
+                    icon: Icon(Icons.delete_outline, color: clay),
                     onPressed: busy
                         ? null
                         : () async {
@@ -284,7 +284,7 @@ class _BookDetailsState extends State<BookDetails> {
                       Center(
                         child: Material(
                           elevation: 4,
-                          color: const Color(0xfffffcf7),
+                          color: currentTheme.surface,
                           borderRadius: BorderRadius.circular(8),
                           clipBehavior: Clip.antiAlias,
                           child: SizedBox(
@@ -346,7 +346,7 @@ class _BookDetailsState extends State<BookDetails> {
                             child: Text(
                               fields['Автор']!,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: clay, fontSize: 18),
+                              style: TextStyle(color: clay, fontSize: 18),
                             ),
                           ),
                         const SizedBox(height: 18),
@@ -355,12 +355,12 @@ class _BookDetailsState extends State<BookDetails> {
                         for (final e in fields.entries.skip(3))
                           if (e.value.isNotEmpty) ...[
                             if (e.key == 'Аннотация')
-                              const Divider(color: border, height: 30),
+                              Divider(color: border, height: 30),
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 5),
                               child: Text.rich(
                                 TextSpan(
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     color: ink,
                                     fontSize: 16,
                                     height: 1.4,
@@ -370,7 +370,7 @@ class _BookDetailsState extends State<BookDetails> {
                                       text: e.key == 'Аннотация'
                                           ? 'Аннотация\n'
                                           : '${e.key}  ',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         color: clay,
                                         fontWeight: FontWeight.w600,
                                       ),

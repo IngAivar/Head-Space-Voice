@@ -25,8 +25,8 @@ class _BookQuotesState extends State<BookQuotes> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Divider(height: 30, color: Color(0xffe6d6c3)),
-          const Text(
+          Divider(height: 30, color: currentTheme.line),
+          Text(
             'Цитаты',
             style: TextStyle(
               color: _clay,
@@ -38,12 +38,12 @@ class _BookQuotesState extends State<BookQuotes> {
             Container(
               margin: const EdgeInsets.only(top: 14),
               padding: const EdgeInsets.only(left: 12),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 border: Border(left: BorderSide(color: _clay, width: 2)),
               ),
               child: SelectableText(
                 text,
-                style: const TextStyle(
+                style: TextStyle(
                   fontFamily: 'serif',
                   color: _ink,
                   fontSize: 17,

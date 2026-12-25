@@ -88,7 +88,7 @@ class _SearchScreenState extends State<_SearchScreen> {
           children: [
             Text(
               'Страница ${page + 1}',
-              style: const TextStyle(color: _clay, fontSize: 13),
+              style: TextStyle(color: _clay, fontSize: 13),
             ),
             const SizedBox(height: 4),
             Expanded(
@@ -100,8 +100,8 @@ class _SearchScreenState extends State<_SearchScreen> {
                     ),
                     TextSpan(
                       text: clean(from, to),
-                      style: const TextStyle(
-                        backgroundColor: Color(0xffffdf99),
+                      style: TextStyle(
+                        backgroundColor: currentTheme.match,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -113,7 +113,7 @@ class _SearchScreenState extends State<_SearchScreen> {
                 ),
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _ink,
                   fontFamily: 'serif',
                   fontSize: 16,
@@ -131,11 +131,11 @@ class _SearchScreenState extends State<_SearchScreen> {
   Widget build(BuildContext context) {
     final results = matches;
     return Scaffold(
-      backgroundColor: const Color(0xfffff8ef),
+      backgroundColor: currentTheme.page,
       appBar: AppBar(
         backgroundColor: _panelColor,
         foregroundColor: _ink,
-        shape: const Border(bottom: _panelLine),
+        shape: Border(bottom: _panelLine),
         titleSpacing: 0,
         title: TextField(
           controller: input,
@@ -174,7 +174,7 @@ class _SearchScreenState extends State<_SearchScreen> {
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
                     child: Text(
                       'Совпадений: ${results.length}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _ink,
                         fontWeight: FontWeight.w600,
                       ),

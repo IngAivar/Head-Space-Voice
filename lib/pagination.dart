@@ -50,7 +50,16 @@ class Layout {
   }
 
   final double fontSize;
-  Layout(this.book, this.size, this.scaler, {this.fontSize = 18});
+  final String family;
+  final double spacing;
+  Layout(
+    this.book,
+    this.size,
+    this.scaler, {
+    this.fontSize = 18,
+    this.family = 'serif',
+    this.spacing = 1.45,
+  });
 
   TextSpan _styledRun(Fb2Run run) {
     final style = run.style;
@@ -77,7 +86,7 @@ class Layout {
     );
   }
 
-  TextPainter painter(int index) {
+  TextPainter painter(int index, {Color color = const Color(0xff402d23)}) {
     final title = book.fb2TitleParagraphs.contains(index);
     final heading = title || book.chapters.containsKey(index);
     final runs = book.fb2Runs[index];
@@ -86,11 +95,11 @@ class Layout {
         text: runs == null ? book.paragraphs[index] : null,
         children: runs?.map(_styledRun).toList(),
         style: TextStyle(
-          fontFamily: 'serif',
+          fontFamily: family,
           fontSize: heading ? fontSize + 2 : fontSize,
-          height: 1.45,
+          height: spacing,
           fontWeight: heading ? FontWeight.bold : FontWeight.normal,
-          color: const Color(0xff402d23),
+          color: color,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -221,12 +230,19 @@ class SheetPainter extends CustomPainter {
   final Layout layout;
   final int page;
   final (Place, Place)? highlight;
-  SheetPainter(this.layout, this.page, {this.highlight});
+  final Color textColor, matchColor;
+  SheetPainter(
+    this.layout,
+    this.page, {
+    this.highlight,
+    this.textColor = const Color(0xff402d23),
+    this.matchColor = const Color(0xffffdf99),
+  });
   @override
   void paint(Canvas canvas, Size size) {
     for (final part in layout.pages[page]) {
       if (part.image != null) continue;
-      final text = layout.painter(part.paragraph);
+      final text = layout.painter(part.paragraph, color: textColor);
       canvas.save();
       canvas.clipRect(Rect.fromLTWH(0, part.top, size.width, part.height));
       if (highlight case ((final first, final start), (final last, final end))
@@ -238,7 +254,7 @@ class SheetPainter extends CustomPainter {
             ? end.clamp(part.start, part.end)
             : part.end;
         if (from < to) {
-          final paint = Paint()..color = const Color(0xffffdf99);
+          final paint = Paint()..color = matchColor;
           for (final box in text.getBoxesForSelection(
             TextSelection(baseOffset: from, extentOffset: to),
           )) {
@@ -257,5 +273,9 @@ class SheetPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(SheetPainter old) =>
-      layout != old.layout || page != old.page || highlight != old.highlight;
+      layout != old.layout ||
+      page != old.page ||
+      highlight != old.highlight ||
+      textColor != old.textColor ||
+      matchColor != old.matchColor;
 }
