@@ -431,7 +431,7 @@ class _SettingsState extends State<_Settings> {
                                           ),
                                         ),
                                         Text(
-                                          'Версия ${info["version"] ?? "0.4.10"} · Личная библиотека',
+                                          'Версия ${info["version"] ?? "0.5.0"} · Личная библиотека',
                                           style: TextStyle(
                                             fontSize: 10.5,
                                             color: muted,
