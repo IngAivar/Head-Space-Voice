@@ -1,0 +1,230 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:headspace_voice/pagination.dart';
+import 'package:headspace_voice/reader.dart';
+import 'package:headspace_voice/reading_theme.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  test('Подсветка сохраняет контраст текста во всех темах', () {
+    for (final theme in ReadingTheme.values) {
+      final a = theme.text.computeLuminance() + 0.05;
+      final b = theme.narration.computeLuminance() + 0.05;
+      expect(a > b ? a / b : b / a, greaterThan(4.5), reason: theme.name);
+      expect(theme.narration, isNot(theme.page));
+    }
+  });
+
+  final spoken = <Map>[];
+  late Completer<int> response;
+  var saved = '';
+  var stopped = 0;
+  Future<void> tap(WidgetTester t, String label) async {
+    await t.tap(find.byTooltip(label));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> open(WidgetTester t, {bool fail = false}) async {
+    spoken.clear();
+    stopped = 0;
+    saved = '1:0';
+    t.view.physicalSize = const Size(320, 640);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(() => appTheme.value = ReadingTheme.cream);
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('books'), (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'preferences':
+          return jsonEncode({'theme': currentTheme.label});
+        case 'open':
+          return 4;
+        case 'position':
+          return saved;
+        case 'page':
+          return base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          );
+        case 'save':
+          saved = call.arguments['point'];
+          return null;
+        case 'pdfText':
+          return [
+            'Начало книги.',
+            'Солнце светит. Птицы поют!',
+            '',
+            'Последний абзац.',
+          ];
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('speech'), (
+      call,
+    ) async {
+      if (call.method == 'speak') {
+        if (fail) {
+          throw PlatformException(code: 'speech', message: 'Нет голоса');
+        }
+        spoken.add(call.arguments);
+        response = Completer<int>();
+        return response.future;
+      }
+      if (call.method == 'stop') stopped++;
+      return 7;
+    });
+    await t.pumpWidget(
+      const MaterialApp(
+        home: Reader(id: 'test', title: 'Книга'),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Читать вслух'), findsNothing);
+    await tap(t, 'Вид документа');
+    await t.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Текст книги'),
+    );
+    await t.pumpAndSettle();
+    await tap(t, 'Читать вслух');
+  }
+
+  testWidgets(
+    'Начало на открытой странице, подсветка, пропуск скана, завершение',
+    (t) async {
+      appTheme.value = ReadingTheme.dark;
+      await open(t);
+      expect(spoken.single['text'], 'Солнце светит.');
+      expect(spoken.first['language'], 'ru-RU');
+      final painter = t
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((w) => w.painter)
+          .whereType<SheetPainter>()
+          .first;
+      expect(painter.highlight, ((1, 0), (1, 14)));
+      expect(painter.matchColor, ReadingTheme.dark.narration);
+      response.complete(-1);
+      await t.pumpAndSettle();
+      expect(spoken.last['text'], 'Птицы поют!');
+      response.complete(-1);
+      await t.pumpAndSettle();
+      expect(spoken.last['text'], 'Последний абзац.');
+      expect(saved, '3:0');
+      expect(find.text('Стр. 4 из 4'), findsOneWidget);
+      response.complete(-1);
+      await t.pumpAndSettle();
+      expect(stopped, 1);
+      expect(find.byTooltip('Пауза'), findsNothing);
+    },
+  );
+
+  testWidgets('Пауза, скорость, переходы и устаревшие ответы', (t) async {
+    await open(t);
+    final first = response;
+    await tap(t, 'Пауза');
+    first.complete(-1);
+    await t.pumpAndSettle();
+    expect(spoken.length, 1);
+    await tap(t, 'Скорость речи');
+    await t.tap(find.widgetWithText(CheckedPopupMenuItem<double>, '1.5×'));
+    await t.pumpAndSettle();
+    await tap(t, 'Продолжить озвучку');
+    expect(spoken.last['text'], 'светит.');
+    expect(spoken.last['speed'], 1.5);
+    await tap(t, 'Следующий абзац');
+    expect(spoken.last['text'], 'Последний абзац.');
+    await tap(t, 'Предыдущий абзац');
+    expect(spoken.last['text'], 'Солнце светит.');
+    await tap(t, 'Остановить озвучку');
+    response.complete(-1);
+    await t.pumpAndSettle();
+    expect(stopped, 1);
+    expect(spoken.length, 4);
+  });
+
+  Future<void> browse(WidgetTester t, {bool back = false}) async {
+    if (back) {
+      await t.drag(find.byType(PageView), const Offset(260, 0));
+    } else {
+      await t.tapAt(const Offset(290, 260));
+    }
+    await t.pumpAndSettle();
+  }
+
+  Future<void> choose(WidgetTester t, String label) async {
+    await t.tap(find.text(label));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('Свайп не прерывает речь, плашка следует за диктором', (t) async {
+    await open(t);
+    await browse(t, back: true);
+    expect(find.text('Диктор: 1 стр. →'), findsOneWidget);
+    expect(stopped, 0);
+    response.complete(-1);
+    await t.pumpAndSettle();
+    expect(spoken.last['text'], 'Птицы поют!');
+    response.complete(-1);
+    await t.pumpAndSettle();
+    expect(saved, '0:0');
+    expect(find.text('Стр. 1 из 4'), findsOneWidget);
+    await choose(t, 'Диктор: 3 стр. →');
+    expect(saved, '3:0');
+    expect(find.textContaining('Диктор:'), findsNothing);
+    expect(spoken.length, 3);
+    expect(stopped, 0);
+  });
+
+  testWidgets('Тапы вперёд и перенос озвучки на текущую страницу', (t) async {
+    await open(t);
+    await browse(t);
+    await browse(t);
+    expect(find.text('← Диктор: 2 стр.'), findsOneWidget);
+    expect(spoken.length, 1);
+    await tap(t, 'Предыдущий абзац');
+    await choose(t, 'Читать с текущей страницы');
+    expect(spoken.last['text'], 'Последний абзац.');
+    expect(find.textContaining('Диктор:'), findsNothing);
+    expect(saved, '3:0');
+  });
+
+  testWidgets('Возврат к диктору продолжает фразу без перемотки', (t) async {
+    await open(t);
+    await browse(t);
+    await tap(t, 'Следующий абзац');
+    await choose(t, 'Вернуться к диктору');
+    expect(saved, '1:0');
+    expect(spoken.last['text'], 'светит.');
+    expect(find.textContaining('Диктор:'), findsNothing);
+  });
+
+  for (final paused in [true, false]) {
+    testWidgets('Отмена сохраняет страницу и состояние паузы $paused', (
+      t,
+    ) async {
+      await open(t);
+      if (paused) await tap(t, 'Пауза');
+      await browse(t);
+      await tap(t, 'Следующий абзац');
+      await choose(t, 'Отмена');
+      expect(saved, '2:0');
+      expect(find.text('← Диктор: 1 стр.'), findsOneWidget);
+      expect(
+        find.byTooltip(paused ? 'Продолжить озвучку' : 'Пауза'),
+        findsOneWidget,
+      );
+      expect(spoken.length, paused ? 1 : 2);
+      if (!paused) expect(spoken.last['text'], 'светит.');
+    });
+  }
+
+  testWidgets('Нет системного голоса', (t) async {
+    await open(t, fail: true);
+    expect(find.text('Нет голоса'), findsOneWidget);
+    expect(find.byTooltip('Пауза'), findsNothing);
+  });
+}

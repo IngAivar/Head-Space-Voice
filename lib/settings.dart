@@ -388,7 +388,6 @@ class _SettingsState extends State<_Settings> {
   @override
   Widget build(BuildContext context) {
     final count = library.countLabel(library.books.length);
-    final cache = PaintingBinding.instance.imageCache;
     final alerts = info['reminder'] == true,
         feedback = prefs['feedback'] == true;
     return Scaffold(
@@ -430,12 +429,9 @@ class _SettingsState extends State<_Settings> {
                                             color: clay,
                                           ),
                                         ),
-                                        Text(
-                                          'Версия ${info["version"] ?? "0.5.0"} · Личная библиотека',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: muted,
-                                          ),
+                                        VersionButton(
+                                          installed: info['version'] ?? '—',
+                                          updates: library.updates,
                                         ),
                                       ],
                                     ),
@@ -469,9 +465,18 @@ class _SettingsState extends State<_Settings> {
                                   side: BorderSide(color: border),
                                 ),
                                 child: ListTile(
-                                  onTap: () => library.wip('Профиль'),
+                                  onTap: () async {
+                                    await Navigator.push<void>(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            _LibrarySettings(owner: this),
+                                      ),
+                                    );
+                                    if (mounted) setState(() {});
+                                  },
                                   leading: Icon(
-                                    Icons.account_circle_outlined,
+                                    Icons.local_library_outlined,
                                     color: clay,
                                     size: 36,
                                   ),
@@ -489,9 +494,9 @@ class _SettingsState extends State<_Settings> {
                                       color: muted,
                                     ),
                                   ),
-                                  trailing: Text(
-                                    'Локально',
-                                    style: TextStyle(color: clay, fontSize: 11),
+                                  trailing: Icon(
+                                    Icons.chevron_right,
+                                    color: clay,
                                   ),
                                 ),
                               ),
@@ -520,16 +525,6 @@ class _SettingsState extends State<_Settings> {
                                   'Управление полками',
                                   widget.openShelves,
                                 ),
-                                row(Icons.delete_outline, 'Очистить кэш', () {
-                                  cache.clear();
-                                  library.covers.clear();
-                                  setState(() {});
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Кэш изображений очищен'),
-                                    ),
-                                  );
-                                }, value: library.size(cache.currentSizeBytes)),
                               ]),
                               group('Чтение и ридер', [
                                 row(

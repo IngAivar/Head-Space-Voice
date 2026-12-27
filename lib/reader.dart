@@ -15,6 +15,7 @@ import 'reading_theme.dart';
 part 'reader_selection.dart';
 part 'reader_editor.dart';
 part 'reader_search.dart';
+part 'reader_speech.dart';
 
 const _books = MethodChannel('books');
 
@@ -62,6 +63,8 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      final pages = toolbar.value?.pages;
+      if (pages != null && pages.mounted) pages.speech.pause();
       sample(stop: true);
     }
   }
@@ -324,6 +327,7 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
   bool imageBook = false;
   bool reflow = false, extracting = false, crop = true;
   BookText? pdfBook;
+  final emptySheets = <int>{};
   bool scan = false;
 
   Future<void> explainPdfFont() => showDialog<void>(
@@ -395,6 +399,7 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
       if (!mounted) return;
       for (var i = 0; i < text.length; i++) {
         if (!hasReadableText(text[i])) {
+          emptySheets.add(i);
           text[i] = 'На листе ${i + 1} нет текста. Переключитесь на оригинал.';
         }
       }
@@ -730,6 +735,29 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
           ? searchBar(results!)
           : AppBar(
               actions: [
+                if (snapshot.data is BookText || reflow)
+                  ValueListenableBuilder(
+                    valueListenable: toolbar,
+                    builder: (_, state, _) {
+                      final pages = state?.pages;
+                      if (pages == null ||
+                          !pages.mounted ||
+                          pages.layout == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return SizedBox(
+                        width: 38,
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          tooltip: 'Читать вслух',
+                          icon: const Icon(Icons.headphones),
+                          onPressed: pages.preview == null
+                              ? pages.speech.start
+                              : null,
+                        ),
+                      );
+                    },
+                  ),
                 if (!imageBook && snapshot.data is int)
                   PopupMenuButton<String>(
                     tooltip: 'Вид документа',
@@ -976,6 +1004,20 @@ class _Pages extends StatefulWidget {
 /// Handles navigation, return after a jump and position saving.
 /// (Управляет навигацией, возвратом после скачка и сохранением позиции в книге.)
 class _PagesState extends State<_Pages> {
+  late final speech = _Narration(this, () => setState(() {}));
+  bool emptySheet(int index) => widget.owner.emptySheets.contains(index);
+  ReadingTheme get speechTheme => widget.owner.palette;
+  String get bookLanguage =>
+      widget.owner.widget.edits['Язык'] ?? layout!.book.details['Язык'] ?? '';
+
+  void showSpokenPage(int index) {
+    selection = null;
+    if (index == current) return;
+    current = index;
+    controller!.jumpToPage(index);
+    widget.owner.remember(at(index));
+  }
+
   final images = <int, Future<Uint8List?>>{};
   Layout? layout;
   late int count, current;
@@ -1185,6 +1227,7 @@ class _PagesState extends State<_Pages> {
 
   @override
   void dispose() {
+    speech.stop(refresh: false);
     brightness.dispose();
     controller?.dispose();
     super.dispose();
@@ -1277,8 +1320,12 @@ class _PagesState extends State<_Pages> {
                 l,
                 index,
                 textColor: widget.owner.palette.text,
-                matchColor: widget.owner.palette.match,
-                highlight: widget.owner.results?.range(widget.owner.active),
+                matchColor: speech.active
+                    ? widget.owner.palette.narration
+                    : widget.owner.palette.match,
+                highlight:
+                    speech.highlight ??
+                    widget.owner.results?.range(widget.owner.active),
               ),
             ),
             for (final part in l.pages[index])
@@ -1310,6 +1357,7 @@ class _PagesState extends State<_Pages> {
     final range = _PageSelection(l, current, (width - widget.size.width) / 2);
     final word = range.wordAt(details.localPosition);
     if (word == null) return;
+    speech.stop();
     brightnessStart = null;
     range.anchor = word;
     range.extend(word);
@@ -1476,6 +1524,7 @@ class _PagesState extends State<_Pages> {
   }
 
   Future<void> search() async {
+    speech.stop();
     final l = layout;
     if (l == null) return;
     final owner = widget.owner;
@@ -1704,7 +1753,11 @@ class _PagesState extends State<_Pages> {
                         final fraction = tap.localPosition.dx / bounds.maxWidth;
                         if (owner.prefs['taps'] == false ||
                             (fraction >= 1 / 3 && fraction <= 2 / 3)) {
-                          widget.owner.toggleBars();
+                          if (speech.active) {
+                            speech.toggle();
+                          } else {
+                            widget.owner.toggleBars();
+                          }
                         } else if (fraction < 1 / 3 && current > 0) {
                           go(current - 1);
                         } else if (fraction > 2 / 3 && current < last) {
@@ -1834,6 +1887,8 @@ class _PagesState extends State<_Pages> {
                               ),
                             ),
                           ),
+                          if (speech.away && preview == null)
+                            Flexible(flex: 2, child: speech.indicator()),
                           FittedBox(
                             child: Text(
                               '${last == 0 ? 100 : (shown * 100 / last).floor()}%',
@@ -1891,63 +1946,76 @@ class _PagesState extends State<_Pages> {
                   ),
                   SizedBox(
                     height: 44,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        if (chapters.isNotEmpty)
-                          IconButton(
-                            tooltip: 'Оглавление',
-                            icon: Icon(
-                              Icons.format_list_bulleted,
-                              color: colors.accent,
-                            ),
-                            onPressed: contents,
+                    child: speech.active
+                        ? speech.controls()
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              if (chapters.isNotEmpty)
+                                IconButton(
+                                  tooltip: 'Оглавление',
+                                  icon: Icon(
+                                    Icons.format_list_bulleted,
+                                    color: colors.accent,
+                                  ),
+                                  onPressed: contents,
+                                ),
+                              IconButton(
+                                tooltip: 'Предыдущая страница',
+                                icon: Icon(
+                                  Icons.chevron_left,
+                                  color: current > 0
+                                      ? colors.text
+                                      : colors.line,
+                                ),
+                                onPressed: current > 0
+                                    ? () => go(current - 1)
+                                    : null,
+                              ),
+                              if (previous != null)
+                                IconButton(
+                                  tooltip: 'Вернуться к месту чтения',
+                                  icon: Icon(Icons.undo, color: colors.accent),
+                                  onPressed: () =>
+                                      go(locate(previous), undo: true),
+                                ),
+                              IconButton(
+                                tooltip: 'Следующая страница',
+                                icon: Icon(
+                                  Icons.chevron_right,
+                                  color: current < last
+                                      ? colors.text
+                                      : colors.line,
+                                ),
+                                onPressed: current < last
+                                    ? () => go(current + 1)
+                                    : null,
+                              ),
+                              if (layout != null && !layout!.book.pdf)
+                                IconButton(
+                                  tooltip: 'Редактировать текст',
+                                  icon: Icon(
+                                    Icons.edit_square,
+                                    color: colors.text,
+                                  ),
+                                  onPressed:
+                                      layout!.pages[current].any(
+                                        (f) => f.image == null,
+                                      )
+                                      ? editText
+                                      : null,
+                                ),
+                              IconButton(
+                                tooltip: 'Тема чтения',
+                                icon: Icon(
+                                  Icons.brightness_4_outlined,
+                                  color: colors.text,
+                                ),
+                                onPressed: () =>
+                                    owner.readingMenu(themesOnly: true),
+                              ),
+                            ],
                           ),
-                        IconButton(
-                          tooltip: 'Предыдущая страница',
-                          icon: Icon(
-                            Icons.chevron_left,
-                            color: current > 0 ? colors.text : colors.line,
-                          ),
-                          onPressed: current > 0 ? () => go(current - 1) : null,
-                        ),
-                        if (previous != null)
-                          IconButton(
-                            tooltip: 'Вернуться к месту чтения',
-                            icon: Icon(Icons.undo, color: colors.accent),
-                            onPressed: () => go(locate(previous), undo: true),
-                          ),
-                        IconButton(
-                          tooltip: 'Следующая страница',
-                          icon: Icon(
-                            Icons.chevron_right,
-                            color: current < last ? colors.text : colors.line,
-                          ),
-                          onPressed: current < last
-                              ? () => go(current + 1)
-                              : null,
-                        ),
-                        if (layout != null && !layout!.book.pdf)
-                          IconButton(
-                            tooltip: 'Редактировать текст',
-                            icon: Icon(Icons.edit_square, color: colors.text),
-                            onPressed:
-                                layout!.pages[current].any(
-                                  (f) => f.image == null,
-                                )
-                                ? editText
-                                : null,
-                          ),
-                        IconButton(
-                          tooltip: 'Тема чтения',
-                          icon: Icon(
-                            Icons.brightness_4_outlined,
-                            color: colors.text,
-                          ),
-                          onPressed: () => owner.readingMenu(themesOnly: true),
-                        ),
-                      ],
-                    ),
                   ),
                 ],
               ),

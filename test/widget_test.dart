@@ -347,6 +347,7 @@ void main() {
       (call) async {
         if ([
           'incoming',
+          'preferences',
           'descriptions',
           'shelves',
           'libraryInfo',

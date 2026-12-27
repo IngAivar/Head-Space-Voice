@@ -61,6 +61,10 @@ enum ReadingTheme {
   Color get muted => Color.lerp(text, page, 0.28)!;
   Color get selected =>
       Color.alphaBlend(accent.withValues(alpha: .15), surface);
+  Color get narration => Color.alphaBlend(
+    accent.withValues(alpha: this == dark ? .24 : .22),
+    page,
+  );
   Color get button => switch (this) {
     cream => const Color(0xffdb7946),
     white => const Color(0xffbc5437),

@@ -14,6 +14,8 @@ import java.io.File
 import java.security.MessageDigest
 import kotlin.concurrent.thread
 
+internal val bookExtensions = setOf("azw3", "mobi", "cbz", "cbr", "djvu", "djv", "docx", "rtf", "html", "htm", "mhtml", "mht", "epub", "fb2", "pdf", "doc", "txt")
+
 /**
  * Connects Flutter to the Android picker, book storage and PDF processing.
  * (Связывает Flutter с выбором файлов, хранилищем книг и обработкой PDF в Android.)
@@ -21,6 +23,7 @@ import kotlin.concurrent.thread
 class MainActivity : FlutterActivity() {
     private val reader = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var originalBrightness: Float? = null
+    private var speech: SpeechReader? = null
 
     private fun adjustBrightness(delta: Double?) {
         val params = window.attributes
@@ -50,6 +53,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        speech?.close()
         draft?.file?.delete()
         reader.shutdownNow()
         super.onDestroy()
@@ -61,6 +65,28 @@ class MainActivity : FlutterActivity() {
     private fun textEdits(id: String) = android.util.AtomicFile(File(filesDir, "edits-$id.json"))
     private val copies by lazy { BookCopies(library) }
     private var pending: MethodChannel.Result? = null
+    private var selectedSource: Uri? = null
+
+    private fun temporaryFiles(): List<File> {
+        val imports = cacheDir.listFiles().orEmpty().filter {
+            it.isFile && it != draft?.file && (it.name.startsWith("book") ||
+                it.name.startsWith("PDFBox") || it.extension == "tmp")
+        }
+        return imports + listOf(filesDir to "cover", library to "copy").flatMap { (dir, prefix) ->
+            dir.listFiles().orEmpty().filter { it.isFile && it.name.startsWith(prefix) && it.extension == "tmp" }
+        }
+    }
+
+    private fun background(reply: MethodChannel.Result, message: String, work: () -> Any?) {
+        reader.execute {
+            try {
+                val value = work()
+                runOnUiThread { reply.success(value) }
+            } catch (_: Exception) {
+                runOnUiThread { reply.error("library", message, null) }
+            }
+        }
+    }
     private val library get() = File(filesDir, "books").apply { check(isDirectory || mkdir()) }
 
     private var incoming: Intent? = null
@@ -97,6 +123,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        speech = SpeechReader(this, MethodChannel(engine.dartExecutor.binaryMessenger, "speech"))
         incoming = intent.takeIf {
             it.action == Intent.ACTION_VIEW && it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
         }
@@ -245,6 +272,13 @@ class MainActivity : FlutterActivity() {
                         val bytes = runCatching { coverFile(id).readBytes() }.getOrNull()
                         runOnUiThread { result.success(bytes) }
                     }
+                }
+                "openReleases" -> try {
+                    val releases = Uri.parse("https://github.com/IngAivar/Head-Space-Voice/releases/latest")
+                    startActivity(Intent(Intent.ACTION_VIEW, releases))
+                    result.success(null)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    result.error("action", "Не удалось открыть GitHub", null)
                 }
                 "translate", "dictionary" -> try {
                     val text = checkNotNull(call.argument<String>("text"))
@@ -422,6 +456,50 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "libraryCache", "clearLibraryCache" -> background(result, "Не удалось очистить кэш") {
+                    if (call.method == "clearLibraryCache") temporaryFiles().forEach { check(it.delete() || !it.exists()) }
+                    temporaryFiles().sumOf { it.length() }
+                }
+                "deleteSource" -> {
+                    val uri = selectedSource
+                    selectedSource = null
+                    val id = call.arguments as String
+                    background(result, "Файл отличается от книги или Android запретил удаление. Книга сохранена.") {
+                        require(uri != null && id.matches(Regex("[0-9a-f]{64}(-[0-9]+)?")))
+                        val local = checkNotNull(File(library, id).listFiles()?.singleOrNull())
+                        check(local.isFile)
+                        val hash = checkNotNull(contentResolver.openInputStream(uri)).use { it.bookHash(limit = local.length()) }
+                        require(hash == id.substringBefore('-'))
+                        check(android.provider.DocumentsContract.deleteDocument(contentResolver, uri))
+                        null
+                    }
+                }
+                "exportLibrary", "importLibrary", "pickSource" -> {
+                    if (pending != null) {
+                        result.error("busy", "Уже открыт выбор файла", null)
+                        return@setMethodCallHandler
+                    }
+                    val code = when (call.method) {
+                        "exportLibrary" -> 107
+                        "importLibrary" -> 108
+                        else -> 109
+                    }
+                    val picker = Intent(if (code == 107) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(if (code == 107) "application/zip" else "*/*")
+                    if (code == 107) picker.putExtra(Intent.EXTRA_TITLE, "Headspace-Voice.zip")
+                    if (code == 109) {
+                        selectedSource = null
+                        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                    pending = result
+                    try {
+                        startActivityForResult(picker, code)
+                    } catch (_: Exception) {
+                        pending = null
+                        result.error("picker", "Не удалось открыть выбор файлов", null)
+                    }
+                }
                 "add", "pickCover" -> {
                     val image = call.method == "pickCover"
                     pending = result
@@ -441,11 +519,28 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 105 && requestCode != 106) return
+        if (requestCode !in 105..109) return
         val reply = pending ?: return
         pending = null
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) return reply.success(null)
+        if (requestCode == 109) {
+            selectedSource = uri
+            return background(reply, "Не удалось прочитать имя файла") {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.toString()
+            }
+        }
+        if (requestCode == 107 || requestCode == 108) {
+            val export = requestCode == 107
+            val message = if (export) "Не удалось сохранить копию. Проверьте свободное место."
+                else "Не удалось восстановить библиотеку. Проверьте архив и свободное место."
+            return background(reply, message) {
+                val backup = LibraryBackup(library, positions, descriptions)
+                if (export) checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { backup.export(it) }
+                else checkNotNull(contentResolver.openInputStream(uri)).use { backup.restore(it) }
+            }
+        }
         thread {
             if (requestCode == 106) {
                 try {
@@ -552,18 +647,11 @@ class MainActivity : FlutterActivity() {
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
             ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
         if ('/' in name || name.substringBeforeLast('.').isBlank() ||
-            name.substringAfterLast('.', "").lowercase() !in setOf("azw3", "mobi", "cbz", "cbr", "djvu", "djv", "docx", "rtf", "html", "htm", "mhtml", "mht", "epub", "fb2", "pdf", "doc", "txt"))
+            name.substringAfterLast('.', "").lowercase() !in bookExtensions)
             return "Формат файла не поддерживается"
 
         val extension = name.substringAfterLast('.').lowercase()
-        val limit = when (extension) {
-            "html", "htm", "rtf" -> 8L shl 20
-            "docx", "mht", "mhtml", "doc", "txt", "fb2" -> 32L shl 20
-            "djvu", "djv" -> 96L shl 20
-            "cbz", "cbr" -> 256L shl 20
-            "mobi", "azw3", "epub" -> 128L shl 20
-            else -> if (external != null) 512L shl 20 else Long.MAX_VALUE
-        }
+        val limit = bookSizeLimit(extension, external != null)
         val temp = File.createTempFile("book", ".$extension", cacheDir)
         try {
             val digest = MessageDigest.getInstance("SHA-256")

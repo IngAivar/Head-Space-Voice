@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'cover.dart';
 import 'reader.dart';
 import 'reading_theme.dart';
+import 'version_check.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ part 'book_details.dart';
 part 'add_book.dart';
 part 'statistics.dart';
 part 'settings.dart';
+part 'library_settings.dart';
 
 Color get clay => currentTheme.accent;
 Color get ink => currentTheme.text;
@@ -61,8 +63,45 @@ class Library extends StatefulWidget {
 /// Refreshes local entries and asks before copying or deleting a book.
 /// (Обновляет список локальных записей и запрашивает подтверждение копирования и удаления.)
 class _LibraryState extends State<Library> {
+  final updates = UpdateCheck();
   static const channel = MethodChannel('books');
   List<String> books = [];
+  String sortBy = 'added';
+  bool deleteOriginal = false;
+  void updateLibraryOptions(Map<String, dynamic> options) =>
+      setState(() => applyLibraryOptions(options));
+
+  void applyLibraryOptions(Map<String, dynamic> options) {
+    sortBy = options['librarySort'] ?? 'added';
+    deleteOriginal = options['deleteOriginal'] == true;
+    sortBooks();
+  }
+
+  void sortBooks() {
+    String key(String text) => text.trim().toLowerCase().replaceAll('ё', 'е');
+    String author(String entry) {
+      final value = key(field(entry, 'Автор'));
+      return value.isEmpty ? '\uffff' : value;
+    }
+
+    int byTitle(String a, String b) => key(title(a)).compareTo(key(title(b)));
+    books.sort((a, b) {
+      final order = switch (sortBy) {
+        'read' => stat(b, 2).compareTo(stat(a, 2)),
+        'title' => byTitle(a, b),
+        'author' => author(a).compareTo(author(b)),
+        _ => stat(b, 1).compareTo(stat(a, 1)),
+      };
+      if (order != 0) return order;
+      if (sortBy == 'read') {
+        final added = stat(b, 1).compareTo(stat(a, 1));
+        if (added != 0) return added;
+      }
+      final name = byTitle(a, b);
+      return name != 0 ? name : a.compareTo(b);
+    });
+  }
+
   bool busy = true;
   final createdShelves = <String>{};
   Map<String, List<int>> info = {};
@@ -74,6 +113,7 @@ class _LibraryState extends State<Library> {
         for (final e in data?.entries ?? <MapEntry<String, dynamic>>[])
           e.key: List<int>.from(e.value),
       };
+      sortBooks();
     });
   }
 
@@ -155,6 +195,7 @@ class _LibraryState extends State<Library> {
 
   @override
   void dispose() {
+    updates.dispose();
     search.dispose();
     scroll.dispose();
     channel.setMethodCallHandler(null);
@@ -196,10 +237,15 @@ class _LibraryState extends State<Library> {
     }
   }
 
-  Future<void> load({bool add = false, String? deleteId}) async {
+  Future<void> load({
+    bool add = false,
+    String? deleteId,
+    bool source = false,
+  }) async {
     setState(() => busy = true);
     try {
       if (deleteId != null) {
+        if (source) await channel.invokeMethod<void>('deleteSource', deleteId);
         await channel.invokeMethod<void>('delete', deleteId);
       }
       if (add) {
@@ -232,10 +278,13 @@ class _LibraryState extends State<Library> {
         descriptions[id] = Map<String, String>.from(jsonDecode(json) as Map);
       });
       if (deleteId != null) covers.remove(deleteId);
-      books = names ?? [];
-      createdShelves.addAll(
-        await channel.invokeListMethod<String>('shelves') ?? [],
+      books = [...?names];
+      applyLibraryOptions(
+        jsonDecode(await channel.invokeMethod<String>('preferences') ?? '{}'),
       );
+      createdShelves
+        ..clear()
+        ..addAll(await channel.invokeListMethod<String>('shelves') ?? []);
       await refreshInfo();
       failed = false;
     } catch (error) {
@@ -427,6 +476,7 @@ class _LibraryState extends State<Library> {
                   if (!mounted) return;
                   setState(() {
                     descriptions[id] = fields;
+                    sortBooks();
                     if (bytes != null) covers[id] = Future.value(bytes);
                   });
                 },
@@ -436,13 +486,50 @@ class _LibraryState extends State<Library> {
   }
 
   Future<bool> removeBook(String entry) async {
+    String? selected;
+    if (deleteOriginal) {
+      final pick = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: paper,
+          scrollable: true,
+          title: const Text('Выберите исходный файл'),
+          content: Text(
+            'Для удаления «${title(entry)}» с устройства выберите оригинал. Приложение сверит его содержимое с копией.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Выбрать файл'),
+            ),
+          ],
+        ),
+      );
+      if (pick != true || !mounted) return false;
+      try {
+        selected = await channel.invokeMethod<String>('pickSource');
+      } on PlatformException catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(error.message ?? 'Ошибка выбора файла')),
+          );
+        }
+      }
+      if (selected == null || !mounted) return false;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: paper,
         scrollable: true,
         content: Text(
-          'Удалить «${title(entry)}» из библиотеки? Исходный файл останется на устройстве.',
+          selected == null
+              ? 'Удалить «${title(entry)}» из библиотеки? Исходный файл останется на устройстве.'
+              : 'Удалить «${title(entry)}» из библиотеки и файл «$selected» с устройства? Это действие нельзя отменить.',
         ),
         actions: [
           TextButton(
@@ -457,7 +544,7 @@ class _LibraryState extends State<Library> {
       ),
     );
     if (confirmed != true || !mounted) return false;
-    await load(deleteId: idOf(entry));
+    await load(deleteId: idOf(entry), source: selected != null);
     return !books.contains(entry);
   }
 
@@ -1180,7 +1267,9 @@ class _LibraryState extends State<Library> {
                                     ),
                                   ),
                                   heading(
-                                    'Недавно добавленные',
+                                    sortBy == 'added'
+                                        ? 'Недавно добавленные'
+                                        : _sortLabels[sortBy] ?? 'Книги',
                                     action: 'Все файлы →',
                                     tap: () => navigate(files: true),
                                   ),
