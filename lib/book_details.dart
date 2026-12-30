@@ -44,7 +44,6 @@ class _BookDetailsState extends State<BookDetails> {
     'ISBN': '',
     'Аннотация': '',
   };
-  late Map<String, String> saved = widget.saved;
   final draft = <String, String>{};
   final form = GlobalKey<FormState>();
   bool loading = true, editing = false, busy = false, resume = false;
@@ -101,10 +100,7 @@ class _BookDetailsState extends State<BookDetails> {
   Future<void> save() async {
     if (!form.currentState!.validate()) return;
     form.currentState!.save();
-    await persist({...draft, if (custom || selected != null) '_cover': 'yes'});
-  }
-
-  Future<void> persist(Map<String, String> data) async {
+    final data = {...draft, if (custom || selected != null) '_cover': 'yes'};
     setState(() => busy = true);
     try {
       await channel.invokeMethod<void>('saveDescription', {
@@ -113,9 +109,8 @@ class _BookDetailsState extends State<BookDetails> {
         'cover': selected,
       });
       if (!mounted) return;
-      saved = data;
-      fields.addAll(data);
-      fields.remove('_cover');
+      fields.addAll(draft);
+      draft.clear();
 
       replacement = selected ?? replacement;
       custom = data.containsKey('_cover');
@@ -136,7 +131,6 @@ class _BookDetailsState extends State<BookDetails> {
   Widget shelfPicker() {
     final current = fields['Полка']!;
     return DropdownButtonFormField<String>(
-      key: ValueKey((editing, current, !editing && busy)),
       initialValue: current,
       isExpanded: true,
       dropdownColor: currentTheme.surface,
@@ -155,13 +149,23 @@ class _BookDetailsState extends State<BookDetails> {
           ),
       ],
       onSaved: (value) => draft['Полка'] = value ?? current,
-      onChanged: busy
-          ? null
-          : (value) {
-              if (!editing && value != null && value != current) {
-                persist({...saved, 'Полка': value});
-              }
-            },
+      onChanged: busy ? null : (value) => draft['Полка'] = value ?? current,
+    );
+  }
+
+  void openReader({bool narrate = false}) {
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Reader(
+          onRead: widget.onRead,
+          id: widget.id,
+          title: fields[titleKey]!,
+          format: widget.format,
+          edits: fields,
+          startNarration: narrate,
+        ),
+      ),
     );
   }
 
@@ -175,6 +179,53 @@ class _BookDetailsState extends State<BookDetails> {
       fontWeight: FontWeight.w600,
     );
     final fallback = Icon(Icons.book_outlined, size: 72, color: clay);
+    final separateRow =
+        !editing &&
+        !loading &&
+        (MediaQuery.sizeOf(context).width < 380 ||
+            MediaQuery.textScalerOf(context).scale(14) > 16);
+    final readingActions = <Widget>[
+      if (!editing &&
+          !const {
+            'CBZ',
+            'CBR',
+            'DJVU',
+            'DJV',
+          }.contains(widget.format.toUpperCase()))
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: IconButton.filled(
+            tooltip: 'Читать вслух',
+            style: IconButton.styleFrom(
+              backgroundColor: clay,
+              foregroundColor: currentTheme.onButton,
+            ),
+            icon: const Icon(Icons.volume_up_rounded),
+            onPressed: busy ? null : () => openReader(narrate: true),
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: clay,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+          ),
+          onPressed: busy
+              ? null
+              : editing
+              ? save
+              : () => openReader(),
+          child: Text(
+            editing
+                ? 'Сохранить'
+                : resume
+                ? 'Продолжить'
+                : 'Читать',
+          ),
+        ),
+      ),
+    ];
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -187,6 +238,7 @@ class _BookDetailsState extends State<BookDetails> {
                     : () => setState(() {
                         editing = false;
                         selected = null;
+                        draft.clear();
                       }),
                 icon: const Icon(Icons.close),
               )
@@ -236,39 +288,20 @@ class _BookDetailsState extends State<BookDetails> {
                           },
                   ),
                 ],
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: clay,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                    ),
-                    onPressed: busy
-                        ? null
-                        : editing
-                        ? save
-                        : () => Navigator.pushReplacement(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) => Reader(
-                                onRead: widget.onRead,
-                                id: widget.id,
-                                title: fields[titleKey]!,
-                                format: widget.format,
-                                edits: fields,
-                              ),
-                            ),
-                          ),
-                    child: Text(
-                      editing
-                          ? 'Сохранить'
-                          : resume
-                          ? 'Продолжить'
-                          : 'Читать',
-                    ),
+                if (!separateRow) ...readingActions,
+              ],
+        bottom: separateRow
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(52),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: readingActions,
                   ),
                 ),
-              ],
+              )
+            : null,
       ),
       body: loading
           ? const Center(child: CircularProgressIndicator())
@@ -350,9 +383,7 @@ class _BookDetailsState extends State<BookDetails> {
                             ),
                           ),
                         const SizedBox(height: 18),
-                        shelfPicker(),
-                        const SizedBox(height: 10),
-                        for (final e in fields.entries.skip(3))
+                        for (final e in fields.entries.skip(2))
                           if (e.value.isNotEmpty) ...[
                             if (e.key == 'Аннотация')
                               Divider(color: border, height: 30),

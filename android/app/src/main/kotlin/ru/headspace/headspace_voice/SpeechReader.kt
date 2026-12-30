@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.view.WindowManager
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
@@ -26,6 +27,9 @@ internal class SpeechReader(private val activity: Activity, private val channel:
     private var text = ""
     private var language = ""
     private var selected = ""
+    private val preferences = activity.getSharedPreferences("speechVoices", 0)
+    private var catalog: MethodChannel.Result? = null
+    private var preview: String? = null
     private var speed = 1f
     private var offset = 0
     private var focused = false
@@ -43,6 +47,7 @@ internal class SpeechReader(private val activity: Activity, private val channel:
                 if (id == serial.toString()) {
                     val result = reply
                     reply = null
+                    if (preview != null) interrupt()
                     result?.success(-1)
                 }
             }
@@ -58,8 +63,38 @@ internal class SpeechReader(private val activity: Activity, private val channel:
     init {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "speak" -> {
+                "voices" -> {
+                    release()
+                    language = call.argument<String>("language").orEmpty()
+                    catalog = result
+                    initialize()
+                }
+                "choose" -> {
+                    interrupt()
+                    val name = call.argument<String>("name")
+                    val tts = engine
+                    if (tts == null || !ready || (name != null && !canSelect(tts, name))) {
+                        result.error("voice", "Голос недоступен. Обновите список.", null)
+                    } else {
+                        preferences.edit().putString(key(tts), name).apply()
+                        selected = ""
+                        result.success(null)
+                    }
+                }
+                "install" -> {
+                    interrupt()
+                    val intent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                        .setPackage(engine?.defaultEngine)
+                    try {
+                        activity.startActivity(intent)
+                        result.success(null)
+                    } catch (_: Exception) {
+                        openSettings(result)
+                    }
+                }
+                "speak", "preview" -> {
                     if (reply != null) interrupt()
+                    preview = call.argument<String>("name")
                     serial++
                     offset = 0
                     reply = result
@@ -74,16 +109,66 @@ internal class SpeechReader(private val activity: Activity, private val channel:
                     if (call.method == "stop") release()
                     result.success(position)
                 }
-                "settings" -> {
-                    try {
-                        activity.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-                        result.success(null)
-                    } catch (_: Exception) {
-                        result.error("settings", "Откройте настройки синтеза речи Android.", null)
-                    }
-                }
+                "settings" -> openSettings(result)
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun openSettings(result: MethodChannel.Result) {
+        try {
+            activity.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+            result.success(null)
+        } catch (_: Exception) {
+            result.error("settings", "Откройте настройки синтеза речи Android.", null)
+        }
+    }
+
+    private fun Voice.installed() = !isNetworkConnectionRequired &&
+        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features.orEmpty()
+
+    private fun canSelect(tts: TextToSpeech, name: String) = runCatching {
+        tts.voices.orEmpty().any { it.name == name && it.installed() }
+    }.getOrDefault(false)
+
+    private fun Voice.label(): String {
+        val prefix = locale.toLanguageTag().lowercase()
+        val id = name.lowercase()
+        return when {
+            id == "$prefix-language" -> "Основной голос"
+            id.startsWith("$prefix-x-") && id.endsWith("-local") ->
+                "Вариант " + id.removePrefix("$prefix-x-").removeSuffix("-local").uppercase()
+            else -> name
+        }
+    }
+
+    private fun bookLocale() = if (language.isBlank()) Locale.getDefault() else Locale.forLanguageTag(language)
+    private fun key(tts: TextToSpeech) = "${tts.defaultEngine}:${bookLocale().language}"
+
+    private fun sendCatalog(tts: TextToSpeech) {
+        val result = catalog ?: return
+        catalog = null
+        try {
+            val ru = Locale.forLanguageTag("ru")
+            val saved = preferences.getString(key(tts), null)
+            val rows = tts.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
+                .sortedWith(compareBy({ it.locale.language != bookLocale().language },
+                    { it.locale.getDisplayName(ru) }, { it.name }))
+                .map { voice ->
+                    val tokens = voice.features.orEmpty() + voice.name.lowercase().split('-', '_')
+                    val gender = when {
+                        "female" in tokens -> "Женский"
+                        "male" in tokens -> "Мужской"
+                        else -> ""
+                    }
+                    mapOf("name" to voice.name, "label" to voice.label(),
+                        "group" to voice.locale.getDisplayName(ru),
+                        "gender" to gender, "installed" to voice.installed(),
+                        "chosen" to (voice.installed() && saved == voice.name))
+                }
+            result.success(rows)
+        } catch (_: Exception) {
+            result.error("voices", "Не удалось получить список голосов.", null)
         }
     }
 
@@ -102,6 +187,7 @@ internal class SpeechReader(private val activity: Activity, private val channel:
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     ready = true
+                    engine?.let { sendCatalog(it) }
                     if (reply != null) play()
                 }
             }
@@ -118,20 +204,21 @@ internal class SpeechReader(private val activity: Activity, private val channel:
     private fun play() {
         val tts = engine ?: return
         try {
-            if (selected != language || selected.isEmpty()) {
-                val locale = if (language.isBlank()) Locale.getDefault() else Locale.forLanguageTag(language)
-                val available = tts.voices.orEmpty().filter {
-                    it.locale.language == locale.language && !it.isNetworkConnectionRequired &&
-                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
-                }
-                    val default = tts.defaultVoice
-                    val voice = available.firstOrNull { it == default }
-                    ?: available.maxByOrNull { it.quality + if (it.locale.country == locale.country) 1000 else 0 }
+            if (preview != null || selected != language || selected.isEmpty()) {
+                val locale = bookLocale()
+                val installed = tts.voices.orEmpty().filter { it.installed() }
+                val available = installed.filter { it.locale.language == locale.language }
+                val default = tts.defaultVoice
+                val name = preview ?: preferences.getString(key(tts), null)
+                val voice = installed.firstOrNull { it.name == name } ?: if (preview == null) {
+                    available.firstOrNull { it == default }
+                        ?: available.maxByOrNull { it.quality + if (it.locale.country == locale.country) 1000 else 0 }
+                } else null
                 if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS) {
                     fail("Нет локального голоса для языка «${locale.getDisplayLanguage(Locale.forLanguageTag("ru"))}». Проверьте настройки синтеза речи Android.")
                     return
                 }
-                selected = language
+                selected = if (preview == null) language else ""
             }
             if (!focused) {
                 focused = audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC,
@@ -161,12 +248,16 @@ internal class SpeechReader(private val activity: Activity, private val channel:
     }
 
     private fun fail(message: String) {
+        catalog?.error("speech", message, null)
+        catalog = null
         reply?.error("speech", message, null)
         reply = null
         release()
     }
 
     private fun release() {
+        catalog?.error("cancelled", "Запрос отменён.", null)
+        catalog = null
         if (reply != null || focused) interrupt()
         engine?.shutdown()
         engine = null

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:headspace_voice/main.dart' show BookDetails;
 import 'package:headspace_voice/pagination.dart';
 import 'package:headspace_voice/reader.dart';
 import 'package:headspace_voice/reading_theme.dart';
@@ -19,6 +20,7 @@ void main() {
   });
 
   final spoken = <Map>[];
+  final actions = <MethodCall>[];
   late Completer<int> response;
   var saved = '';
   var stopped = 0;
@@ -27,10 +29,15 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  Future<void> open(WidgetTester t, {bool fail = false}) async {
+  Future<void> open(
+    WidgetTester t, {
+    bool fail = false,
+    String? fromDetails,
+  }) async {
     spoken.clear();
+    actions.clear();
     stopped = 0;
-    saved = '1:0';
+    saved = fromDetails ?? '1:0';
     t.view.physicalSize = const Size(320, 640);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
@@ -67,6 +74,20 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('speech'), (
       call,
     ) async {
+      actions.add(call);
+      if (call.method == 'voices') {
+        return [
+          for (final installed in [true, false])
+            {
+              'name': installed ? 'Анна' : 'Иван',
+              'installed':
+                  installed || actions.any((a) => a.method == 'install'),
+              'group': installed ? 'Русский' : 'Итальянский',
+              'gender': '',
+              'chosen': false,
+            },
+        ];
+      }
       if (call.method == 'speak') {
         if (fail) {
           throw PlatformException(code: 'speech', message: 'Нет голоса');
@@ -78,6 +99,31 @@ void main() {
       if (call.method == 'stop') stopped++;
       return 7;
     });
+    if (fromDetails != null) {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpWidget(
+        MaterialApp(
+          home: BookDetails(
+            id: 'test',
+            title: 'Книга',
+            format: 'PDF',
+            cover: Future.value(null),
+            saved: const {},
+            shelves: const {},
+            onSaved: (_, _) {},
+            onDelete: () async => false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final read = find.text(saved == '0:0' ? 'Читать' : 'Продолжить');
+      expect(
+        t.getCenter(find.byTooltip('Читать вслух')).dx,
+        lessThan(t.getCenter(read).dx),
+      );
+      await tap(t, 'Читать вслух');
+      return;
+    }
     await t.pumpWidget(
       const MaterialApp(
         home: Reader(id: 'test', title: 'Книга'),
@@ -92,6 +138,54 @@ void main() {
     await t.pumpAndSettle();
     await tap(t, 'Читать вслух');
   }
+
+  for (final point in ['0:0', '1:0']) {
+    testWidgets('О книге запускает плеер с позиции $point в PDF', (t) async {
+      await open(t, fromDetails: point);
+      expect(
+        spoken.single['text'],
+        point == '0:0' ? 'Начало книги.' : 'Солнце светит.',
+      );
+      expect(find.byTooltip('Пауза'), findsOneWidget);
+      await tap(t, 'Остановить озвучку');
+      expect(spoken, hasLength(1));
+    });
+  }
+
+  testWidgets('Проба и выбор голоса сохраняют позицию диктора', (t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await open(t);
+    await tap(t, 'Голос диктора');
+    expect(find.text('Русский'), findsOneWidget);
+    await tap(t, 'Прослушать пример');
+    expect(actions.last.method, 'preview');
+    expect(actions.last.arguments['text'], 'Солнце светит.');
+    await t.tap(find.text('Анна'));
+    await t.pumpAndSettle();
+    expect(actions.last.method, 'choose');
+    expect(actions.last.arguments['name'], 'Анна');
+    await tap(t, 'Готово');
+    expect(spoken.last['text'], 'светит.');
+  });
+
+  testWidgets('Загрузка голоса не снимает паузу', (t) async {
+    await open(t);
+    await tap(t, 'Пауза');
+    await tap(t, 'Голос диктора');
+    expect(find.text('Иван'), findsNothing);
+    expect(find.text('Итальянский'), findsNothing);
+    await t.tap(find.text('Установить язык'));
+    await t.pumpAndSettle();
+    expect(actions.last.method, 'install');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(find.text('Итальянский'), findsOneWidget);
+    expect(find.text('Иван'), findsOneWidget);
+    await tap(t, 'Готово');
+    expect(spoken, hasLength(1));
+    expect(find.byTooltip('Продолжить озвучку'), findsOneWidget);
+  });
 
   testWidgets(
     'Начало на открытой странице, подсветка, пропуск скана, завершение',

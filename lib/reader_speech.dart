@@ -2,6 +2,225 @@ part of 'reader.dart';
 
 const _voice = MethodChannel('speech');
 
+/// Lets the reader audition Android voices without moving the narrator.
+/// (Даёт прослушать голоса Android без изменения позиции диктора.)
+class _VoicePanel extends StatefulWidget {
+  const _VoicePanel(this.language, this.sample, this.speed, this.colors);
+  final String language, sample;
+  final double speed;
+  final ReadingTheme colors;
+
+  @override
+  State<_VoicePanel> createState() => _VoicePanelState();
+}
+
+/// Refreshes installed data when returning from the system voice installer.
+/// (Обновляет список после возврата из системного установщика голосов.)
+class _VoicePanelState extends State<_VoicePanel> with WidgetsBindingObserver {
+  List<Map> rows = [];
+  String? chosen, playing, error;
+  bool loading = true;
+  int request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      load();
+    } else if (playing != null) {
+      unawaited(_voice.invokeMethod<int>('pause'));
+    }
+  }
+
+  Future<void> load() async {
+    final id = ++request;
+    setState(() {
+      playing = error = null;
+      loading = true;
+    });
+    try {
+      final data = await _voice.invokeListMethod<Map>('voices', {
+        'language': widget.language,
+      });
+      if (!mounted || request != id) return;
+      rows = data?.where((row) => row['installed'] == true).toList() ?? [];
+      chosen = rows.where((r) => r['chosen'] == true).firstOrNull?['name'];
+    } on PlatformException catch (e) {
+      if (!mounted || request != id) return;
+      rows = [];
+      error = e.message;
+    }
+    setState(() => loading = false);
+  }
+
+  Future<void> run(String method, [String? name]) async {
+    final id = ++request;
+    setState(() {
+      error = null;
+      playing = method == 'preview' ? name : null;
+    });
+    try {
+      await _voice.invokeMethod<Object?>(method, {
+        'name': name,
+        'language': widget.language,
+        'speed': widget.speed,
+        'text': widget.sample,
+      });
+      if (mounted && id == request && method == 'choose') chosen = name;
+    } on PlatformException catch (e) {
+      if (mounted && id == request) error = e.message ?? 'Голос недоступен';
+    }
+    if (mounted && id == request) setState(() => playing = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .76,
+        child: Column(
+          children: [
+            ListTile(
+              title: Text(
+                'Голос диктора',
+                style: TextStyle(
+                  color: c.text,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 19,
+                ),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Обновить список',
+                    onPressed: load,
+                    icon: Icon(Icons.refresh, color: c.text),
+                  ),
+                  IconButton(
+                    tooltip: 'Готово',
+                    onPressed: () => Navigator.pop(context),
+                    icon: Icon(Icons.check, color: c.accent),
+                  ),
+                ],
+              ),
+            ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(error!, style: TextStyle(color: c.text)),
+              ),
+            Expanded(
+              child: loading
+                  ? Center(child: CircularProgressIndicator(color: c.accent))
+                  : ListView.builder(
+                      itemCount: rows.length + 1,
+                      itemBuilder: (_, i) {
+                        if (i == 0) {
+                          return ListTile(
+                            title: Text(
+                              'Автовыбор по языку книги',
+                              style: TextStyle(color: c.text),
+                            ),
+                            leading: Icon(
+                              chosen == null
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_off,
+                              color: c.accent,
+                            ),
+                            onTap: () => run('choose'),
+                          );
+                        }
+                        final row = rows[i - 1];
+                        final String name = row['name'];
+                        final active = name == chosen;
+                        final preview = playing == name;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (i == 1 || rows[i - 2]['group'] != row['group'])
+                              Container(
+                                color: c.panel,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                child: Text(
+                                  row['group'],
+                                  style: TextStyle(
+                                    color: c.accent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            Material(
+                              color: active ? c.narration : c.page,
+                              child: ListTile(
+                                leading: Icon(
+                                  active
+                                      ? Icons.radio_button_checked
+                                      : Icons.radio_button_off,
+                                  color: c.accent,
+                                ),
+                                title: Text(
+                                  row['label'] ?? name,
+                                  style: TextStyle(color: c.text),
+                                ),
+                                subtitle: row['gender'] == ''
+                                    ? null
+                                    : Text(
+                                        row['gender'],
+                                        style: TextStyle(color: c.muted),
+                                      ),
+                                onTap: () => run('choose', name),
+                                trailing: IconButton(
+                                  tooltip: preview
+                                      ? 'Остановить пример'
+                                      : 'Прослушать пример',
+                                  icon: Icon(
+                                    preview
+                                        ? Icons.stop_circle_outlined
+                                        : Icons.volume_up_outlined,
+                                    color: c.accent,
+                                  ),
+                                  onPressed: () => preview
+                                      ? run('pause')
+                                      : run('preview', name),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+            ),
+            Divider(height: 1, color: c.line),
+            ListTile(
+              enabled: !loading,
+              leading: Icon(Icons.download_outlined, color: c.accent),
+              title: Text('Установить язык', style: TextStyle(color: c.text)),
+              onTap: () => run('install'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 typedef _Phrase = ({int page, int paragraph, int start, int end});
 
 /// Tracks the spoken fragment independently of the page the reader is browsing.
@@ -338,6 +557,29 @@ class _Narration {
     }
   }
 
+  Future<void> voices() async {
+    final playing = !paused;
+    await pause();
+    if (!pages.mounted || !active) return;
+    final ticket = generation;
+    final p = phrase!;
+    final sample = paragraphs[p.paragraph].substring(p.start, p.end);
+    await showModalBottomSheet<void>(
+      context: pages.context,
+      backgroundColor: pages.speechTheme.page,
+      isScrollControlled: true,
+      builder: (_) => _VoicePanel(language, sample, speed, pages.speechTheme),
+    );
+    await _voice.invokeMethod<int>('pause');
+    if (playing &&
+        pages.mounted &&
+        generation == ticket &&
+        active &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      toggle();
+    }
+  }
+
   Widget controls() {
     final colors = pages.speechTheme;
     Widget button(
@@ -368,6 +610,7 @@ class _Narration {
         ),
         button('Следующий абзац', Icons.skip_next_rounded, () => skip(1)),
         button('Остановить озвучку', Icons.stop_rounded, stop),
+        button('Голос диктора', Icons.record_voice_over_outlined, voices),
         SizedBox(
           width: 62,
           child: PopupMenuButton<double>(

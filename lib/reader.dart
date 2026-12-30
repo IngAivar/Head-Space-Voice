@@ -22,12 +22,14 @@ const _books = MethodChannel('books');
 /// Opens a library entry by its unique copy ID.
 /// (Открывает запись библиотеки по её идентификатору, отдельному для каждой копии.)
 class Reader extends StatefulWidget {
+  final bool startNarration;
   final VoidCallback? onRead;
   final String id;
   final String title;
   final String? format;
   final Map<String, String> edits;
   const Reader({
+    this.startNarration = false,
     this.onRead,
     this.edits = const {},
     super.key,
@@ -42,6 +44,7 @@ class Reader extends StatefulWidget {
 /// Preserves reading position across font, toolbar and PDF mode changes.
 /// (Хранит место чтения при смене шрифта, панелей и режима PDF.)
 class _ReaderState extends State<Reader> with WidgetsBindingObserver {
+  late bool narrationPending = widget.startNarration;
   Timer? ticker;
   ModalRoute<dynamic>? readingRoute;
   final readingClock = Stopwatch();
@@ -641,7 +644,13 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
       imageBook = true;
       return result['pages'] as int;
     }
-    if (result is int) return result;
+    if (result is int) {
+      if (mounted && narrationPending) {
+        await selectPdfView(bookView);
+        if (!reflow) narrationPending = false;
+      }
+      return result;
+    }
     fontSize = await _books.invokeMethod<int>('fontSize') ?? 18;
     if (result is Map) {
       return loadText(await compute(parseWordXml, result['docx'] as Uint8List));
@@ -1724,6 +1733,14 @@ class _PagesState extends State<_Pages> {
       if (mounted) {
         widget.owner.toolbar.value = (pages: this, index: shown, mark: mark);
         if (widget.owner.trackedPage != current) widget.owner.sample();
+        if (owner.narrationPending && layout != null) {
+          owner.narrationPending = false;
+          if (ModalRoute.of(context)?.isCurrent == true &&
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed) {
+            speech.start();
+          }
+        }
       }
     });
     final last = count - 1;

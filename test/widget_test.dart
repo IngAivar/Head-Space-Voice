@@ -325,12 +325,25 @@ void main() {
     await tap(find.text('Роман'));
     expect(find.text('Автор книги'), findsOneWidget);
     final picker = find.byType(DropdownButtonFormField<String>);
-    expect(
-      tester.getTopLeft(picker).dy,
-      greaterThan(tester.getBottomLeft(find.text('Автор книги')).dy),
-    );
+    final shelf = find.textContaining('Неразобранное', findRichText: true);
+    expect(picker, findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+    expect(find.text('Изменить обложку'), findsNothing);
+    await tester.ensureVisible(shelf);
+    await tap(shelf);
+    expect(picker, findsNothing);
+    await tap(find.byTooltip('Изменить'));
+    await tester.ensureVisible(picker);
+    await tester.pumpAndSettle();
     await tap(picker);
     await tap(find.text('Фантастика').last);
+    expect(saved['id'], isNot(contains('Фантастика')));
+    await tap(find.text('Сохранить'));
+    expect(picker, findsNothing);
+    expect(
+      find.textContaining('Фантастика', findRichText: true),
+      findsOneWidget,
+    );
     expect(saved['id'], contains('Фантастика'));
     expect(saved['id'], contains('Автор книги'));
     await tap(find.byTooltip('Изменить'));
@@ -339,6 +352,11 @@ void main() {
     await tap(picker);
     await tap(find.text('Избранное').last);
     await tap(find.byTooltip('Отмена'));
+    expect(picker, findsNothing);
+    expect(
+      find.textContaining('Фантастика', findRichText: true),
+      findsOneWidget,
+    );
     expect(saved['id'], contains('Фантастика'));
   });
   testWidgets('Ошибка чтения и возврат в библиотеку', (tester) async {
