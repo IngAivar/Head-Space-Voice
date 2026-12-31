@@ -425,7 +425,7 @@ class _ReaderState extends State<Reader> with WidgetsBindingObserver {
   // Retain one layout per display mode only while this book is open.
   final layouts = <bool, Layout>{};
   static const sizes = [12, 14, 16, 18, 20, 22, 24, 26, 28, 30];
-  ReadingTheme get palette => ReadingTheme.from(prefs['theme']);
+  ReadingTheme get palette => currentTheme;
 
   Future<void> readingMenu({bool themesOnly = false}) => showDialog<void>(
     context: context,

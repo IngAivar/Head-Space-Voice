@@ -45,6 +45,8 @@ class _BookDetailsState extends State<BookDetails> {
     'Аннотация': '',
   };
   final draft = <String, String>{};
+  Set<String> assigned = {};
+  Set<String> pendingShelves = {};
   final form = GlobalKey<FormState>();
   bool loading = true, editing = false, busy = false, resume = false;
   Uint8List? replacement, selected;
@@ -76,6 +78,8 @@ class _BookDetailsState extends State<BookDetails> {
       // Keep the filename and local edits available even for a damaged file.
     }
     fields.addAll(widget.saved);
+    assigned = _bookShelves(fields);
+    fields.remove('_extraShelves');
     fields.remove('_cover');
     if (fields['Полка']!.trim().isEmpty) fields['Полка'] = 'Неразобранное';
     if (mounted) setState(() => loading = false);
@@ -101,6 +105,7 @@ class _BookDetailsState extends State<BookDetails> {
     if (!form.currentState!.validate()) return;
     form.currentState!.save();
     final data = {...draft, if (custom || selected != null) '_cover': 'yes'};
+    if (assigned.length > 1) _setShelves(data, pendingShelves);
     setState(() => busy = true);
     try {
       await channel.invokeMethod<void>('saveDescription', {
@@ -110,6 +115,8 @@ class _BookDetailsState extends State<BookDetails> {
       });
       if (!mounted) return;
       fields.addAll(draft);
+      assigned = _bookShelves(data);
+      fields['Полка'] = assigned.first;
       draft.clear();
 
       replacement = selected ?? replacement;
@@ -129,6 +136,34 @@ class _BookDetailsState extends State<BookDetails> {
   }
 
   Widget shelfPicker() {
+    if (assigned.length > 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Полки', style: TextStyle(color: clay)),
+          for (final name in {
+            ...assigned,
+            ...widget.shelves,
+          }..remove(_unsorted))
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(name),
+              value: pendingShelves.contains(name),
+              onChanged: busy
+                  ? null
+                  : (v) => setState(() {
+                      if (v == true) {
+                        pendingShelves.add(name);
+                      } else {
+                        pendingShelves.remove(name);
+                      }
+                    }),
+            ),
+          if (pendingShelves.isEmpty) const Text(_unsorted),
+        ],
+      );
+    }
     final current = fields['Полка']!;
     return DropdownButtonFormField<String>(
       initialValue: current,
@@ -264,7 +299,10 @@ class _BookDetailsState extends State<BookDetails> {
                     tooltip: 'Изменить',
                     onPressed: busy
                         ? null
-                        : () => setState(() => editing = true),
+                        : () => setState(() {
+                            pendingShelves = {...assigned};
+                            editing = true;
+                          }),
                     icon: Icon(Icons.edit_outlined, color: clay),
                   ),
                   IconButton(
@@ -406,7 +444,11 @@ class _BookDetailsState extends State<BookDetails> {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    TextSpan(text: e.value),
+                                    TextSpan(
+                                      text: e.key == 'Полка'
+                                          ? assigned.join(', ')
+                                          : e.value,
+                                    ),
                                   ],
                                 ),
                               ),

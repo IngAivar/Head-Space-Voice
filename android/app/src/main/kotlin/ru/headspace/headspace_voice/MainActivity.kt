@@ -131,6 +131,16 @@ class MainActivity : FlutterActivity() {
         booksChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "books")
         booksChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "firstLaunch" -> reader.execute {
+                    // Earlier versions created this directory even for an empty library.
+                    val welcome = try {
+                        File(noBackupFilesDir, "welcome-shown").createNewFile() &&
+                            !File(filesDir, "books").exists()
+                    } catch (_: java.io.IOException) {
+                        false
+                    }
+                    runOnUiThread { result.success(welcome) }
+                }
                 "incoming" -> openIncoming(result)
                 "brightness" -> {
                     adjustBrightness(call.arguments as? Double)
@@ -241,6 +251,23 @@ class MainActivity : FlutterActivity() {
                     result.success(positions.getInt("fontSize", 18))
                 }
                 "descriptions" -> result.success(descriptions.all)
+                "saveShelves" -> {
+                    val changes = call.arguments as Map<*, *>
+                    reader.execute {
+                        try {
+                            val editor = descriptions.edit()
+                            for ((id, json) in changes) {
+                                require(id is String && id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))
+                                check(File(library, id).isDirectory)
+                                editor.putString(id, json as String)
+                            }
+                            check(editor.commit())
+                            runOnUiThread { result.success(null) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("save", "Не удалось сохранить полки", null) }
+                        }
+                    }
+                }
                 "saveDescription" -> {
                     val id = checkNotNull(call.argument<String>("id"))
                     require(id.matches(Regex("""[0-9a-f]{64}(-[0-9]+)?""")))

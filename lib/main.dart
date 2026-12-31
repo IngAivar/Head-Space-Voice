@@ -17,6 +17,8 @@ part 'add_book.dart';
 part 'statistics.dart';
 part 'settings.dart';
 part 'library_settings.dart';
+part 'shelf_filters.dart';
+part 'welcome.dart';
 
 Color get clay => currentTheme.accent;
 Color get ink => currentTheme.text;
@@ -26,6 +28,25 @@ Color get sand => currentTheme.panel;
 Color get muted => currentTheme.muted;
 Color get orange => currentTheme.button;
 
+const _unsorted = 'Неразобранное';
+
+Set<String> _bookShelves(Map<String, String>? data) {
+  final primary = data?['Полка'];
+  final extra = data?['_extraShelves'];
+  return {
+    if (primary == null || primary.isEmpty) _unsorted else primary,
+    if (extra != null) ...(jsonDecode(extra) as List).cast<String>(),
+  };
+}
+
+void _setShelves(Map<String, String> data, Set<String> names) {
+  data['Полка'] = names.firstOrNull ?? _unsorted;
+  data.remove('_extraShelves');
+  if (names.length > 1) {
+    data['_extraShelves'] = jsonEncode(names.skip(1).toList());
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final saved = await const MethodChannel('books')
@@ -33,13 +54,16 @@ Future<void> main() async {
   if (saved != null) {
     appTheme.value = ReadingTheme.from(jsonDecode(saved)['theme']);
   }
-  runApp(const HeadspaceApp());
+  final firstLaunch = await const MethodChannel('books')
+      .invokeMethod<bool>('firstLaunch');
+  runApp(HeadspaceApp(firstLaunch: firstLaunch == true));
 }
 
 /// Updates the Material palette without replacing the open navigation stack.
 /// (Меняет палитру Material с сохранением открытых экранов.)
 class HeadspaceApp extends StatelessWidget {
-  const HeadspaceApp({super.key});
+  const HeadspaceApp({super.key, this.firstLaunch = false});
+  final bool firstLaunch;
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<ReadingTheme>(
     valueListenable: appTheme,
@@ -47,7 +71,9 @@ class HeadspaceApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: choice.material,
       themeAnimationDuration: Duration.zero,
-      home: const Library(),
+      builder: (_, navigator) =>
+          ColoredBox(color: choice.page, child: navigator!),
+      home: firstLaunch ? const _Welcome() : const Library(),
     ),
   );
 }
@@ -77,7 +103,9 @@ class _LibraryState extends State<Library> {
     sortBooks();
   }
 
-  void sortBooks() {
+  void sortBooks() => sortEntries(books, sortBy);
+
+  void sortEntries(List<String> entries, String orderBy) {
     String key(String text) => text.trim().toLowerCase().replaceAll('ё', 'е');
     String author(String entry) {
       final value = key(field(entry, 'Автор'));
@@ -85,15 +113,16 @@ class _LibraryState extends State<Library> {
     }
 
     int byTitle(String a, String b) => key(title(a)).compareTo(key(title(b)));
-    books.sort((a, b) {
-      final order = switch (sortBy) {
+    entries.sort((a, b) {
+      final order = switch (orderBy) {
+        'progress' => stat(b, 3).compareTo(stat(a, 3)),
         'read' => stat(b, 2).compareTo(stat(a, 2)),
         'title' => byTitle(a, b),
         'author' => author(a).compareTo(author(b)),
         _ => stat(b, 1).compareTo(stat(a, 1)),
       };
       if (order != 0) return order;
-      if (sortBy == 'read') {
+      if (orderBy == 'read') {
         final added = stat(b, 1).compareTo(stat(a, 1));
         if (added != 0) return added;
       }
@@ -131,8 +160,7 @@ class _LibraryState extends State<Library> {
     'Неразобранное',
     'Избранное',
     ...createdShelves,
-    for (final data in descriptions.values)
-      if (data['Полка']?.trim().isNotEmpty == true) data['Полка']!,
+    for (final data in descriptions.values) ..._bookShelves(data),
   };
 
   final covers = <String, Future<Uint8List?>>{};
@@ -310,7 +338,44 @@ class _LibraryState extends State<Library> {
   final search = TextEditingController();
   final scroll = ScrollController();
   bool shelvesPage = false, allFiles = false;
+  bool libraryResults = false;
+  bool get onHome => !allFiles && !shelvesPage;
+  String get defaultFilterSort => onHome ? 'read' : sortBy;
   String? shelf;
+  _ShelfFilters filters = const _ShelfFilters();
+
+  String bookAuthor(String entry) => field(entry, 'Автор').trim();
+
+  String readingStatus(String e) {
+    final percent = stat(e, 3);
+    if (percent >= 100) return 'done';
+    return percent > 0 || stat(e, 2) > 0 ? 'reading' : 'new';
+  }
+
+  Future<void> filterBooks() async {
+    FocusScope.of(context).unfocus();
+    final target = shelf;
+    final entries = target == null
+        ? books
+        : books.where((e) => shelvesOf(e).contains(target)).toList();
+    final result = await _showShelfFilters(
+      context,
+      filters,
+      defaultFilterSort,
+      entries.map(format).toSet().toList()..sort(),
+      entries.map(bookAuthor).where((v) => v.isNotEmpty).toSet().toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())),
+      shelves: target == null ? shelves : null,
+    );
+    if (!mounted || result == null || shelf != target) return;
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      filters = result.filters;
+      libraryResults = target == null;
+      if (result.reset) search.clear();
+    });
+  }
+
   String get query => search.text.trim().toLowerCase();
   String idOf(String entry) => entry.split('/').first;
   String filename(String entry) => entry.substring(entry.indexOf('/') + 1);
@@ -320,8 +385,8 @@ class _LibraryState extends State<Library> {
   String title(String entry) => field(entry, 'Полное название').isEmpty
       ? filename(entry).substring(0, filename(entry).lastIndexOf('.'))
       : field(entry, 'Полное название');
-  String shelfOf(String entry) =>
-      field(entry, 'Полка').isEmpty ? 'Неразобранное' : field(entry, 'Полка');
+  Set<String> shelvesOf(String entry) =>
+      _bookShelves(descriptions[idOf(entry)]);
   int stat(String e, int i) => info[idOf(e)]?[i] ?? 0;
   String size(int bytes) => bytes < 1048576
       ? '${(bytes / 1024).ceil()} КБ'
@@ -347,6 +412,8 @@ class _LibraryState extends State<Library> {
     setState(() {
       search.clear();
       shelf = category;
+      filters = const _ShelfFilters();
+      libraryResults = false;
       shelvesPage = showShelves;
       allFiles = files;
     });
@@ -446,6 +513,204 @@ class _LibraryState extends State<Library> {
 
   void add() {
     if (!busy) load(add: true);
+  }
+
+  Future<void> chooseBooks(String target) async {
+    final available = books
+        .where((e) => !shelvesOf(e).contains(target))
+        .toList();
+    final selected = <String>{};
+    var filter = '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final visible = available
+              .where(
+                (e) => [
+                  title(e),
+                  filename(e),
+                  field(e, 'Автор'),
+                  ...shelvesOf(e),
+                ].any((v) => v.toLowerCase().contains(filter)),
+              )
+              .toList();
+          return AlertDialog(
+            backgroundColor: paper,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 16,
+            ),
+            titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            title: Text(
+              'На полку «$target»',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: clay, fontFamily: 'serif', fontSize: 19),
+            ),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            content: available.isEmpty
+                ? Text(
+                    books.isEmpty
+                        ? 'В библиотеке пока нет книг.'
+                        : 'Все книги уже на этой полке.',
+                  )
+                : SizedBox(
+                    width: 420,
+                    height: 410,
+                    child: Column(
+                      children: [
+                        Text(
+                          'Книги останутся на прежних полках и появятся на этой. Из «Неразобранного» они исчезнут.',
+                          style: TextStyle(fontSize: 13, color: muted),
+                        ),
+                        TextField(
+                          decoration: const InputDecoration(
+                            hintText: 'Книга, автор или полка',
+                            prefixIcon: Icon(Icons.search),
+                          ),
+                          onChanged: (v) =>
+                              update(() => filter = v.trim().toLowerCase()),
+                        ),
+                        Expanded(
+                          child: visible.isEmpty
+                              ? const Center(child: Text('Ничего не найдено'))
+                              : ListView.builder(
+                                  itemCount: visible.length,
+                                  itemBuilder: (_, i) {
+                                    final entry = visible[i];
+                                    return CheckboxListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      dense: true,
+                                      title: Text(
+                                        title(entry),
+                                        style: TextStyle(
+                                          color: ink,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        [
+                                          if (field(entry, 'Автор').isNotEmpty)
+                                            field(entry, 'Автор'),
+                                          format(entry),
+                                          shelvesOf(entry).join(', '),
+                                        ].join(' · '),
+                                      ),
+                                      value: selected.contains(entry),
+                                      onChanged: (v) => update(() {
+                                        if (v == true) {
+                                          selected.add(entry);
+                                        } else {
+                                          selected.remove(entry);
+                                        }
+                                      }),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(available.isEmpty ? 'Закрыть' : 'Отмена'),
+              ),
+              if (available.isNotEmpty)
+                FilledButton(
+                  onPressed: selected.isEmpty
+                      ? null
+                      : () => Navigator.pop(ctx, true),
+                  child: Text('Добавить (${selected.length})'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final changes = <String, Map<String, String>>{};
+    for (final entry in selected) {
+      final id = idOf(entry);
+      final data = {...?descriptions[id]};
+      _setShelves(
+        data,
+        shelvesOf(entry)
+          ..remove(_unsorted)
+          ..add(target),
+      );
+      changes[id] = data;
+    }
+    setState(() => busy = true);
+    try {
+      await channel.invokeMethod<void>(
+        'saveShelves',
+        changes.map((id, data) => MapEntry(id, jsonEncode(data))),
+      );
+      if (!mounted) return;
+      descriptions.addAll(changes);
+      search.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'На полку «$target» добавлено: ${countLabel(selected.length)}',
+          ),
+        ),
+      );
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось сохранить полки')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> shelfMenu(BuildContext anchor, String target) async {
+    final box = anchor.findRenderObject()! as RenderBox;
+    final overlay = Overlay.of(anchor).context.findRenderObject()! as RenderBox;
+    final bottom = box.localToGlobal(
+      Offset(0, box.size.height),
+      ancestor: overlay,
+    );
+    final existing = await showMenu<bool>(
+      context: context,
+      color: currentTheme.surface,
+      position: RelativeRect.fromRect(
+        bottom & Size(box.size.width, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        for (final (value, icon, label) in [
+          (false, Icons.file_upload_outlined, 'Загрузить новую книгу'),
+          (true, Icons.library_books_outlined, 'Добавить существующую книгу'),
+        ])
+          PopupMenuItem(
+            value: value,
+            child: Row(
+              children: [
+                Icon(icon, size: 19, color: clay),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: TextStyle(color: ink, fontSize: 14),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (!mounted || existing == null || busy || shelf != target) return;
+    if (existing) {
+      await chooseBooks(target);
+    } else {
+      add();
+    }
   }
 
   void open(String entry, {bool read = false}) {
@@ -807,7 +1072,9 @@ class _LibraryState extends State<Library> {
     final names = matches ?? shelves.toList();
     final counts = <String, int>{};
     for (final e in books) {
-      counts.update(shelfOf(e), (n) => n + 1, ifAbsent: () => 1);
+      for (final name in shelvesOf(e)) {
+        counts.update(name, (n) => n + 1, ifAbsent: () => 1);
+      }
     }
     return LayoutBuilder(
       builder: (_, box) => Wrap(
@@ -918,7 +1185,7 @@ class _LibraryState extends State<Library> {
     final total = books.fold<int>(0, (n, e) => n + stat(e, 0));
     return Row(
       children: [
-        if (allFiles)
+        if (allFiles || libraryResults)
           IconButton(
             icon: const Icon(Icons.arrow_back_ios_new, size: 16),
             onPressed: () => navigate(),
@@ -964,26 +1231,30 @@ class _LibraryState extends State<Library> {
           ),
         ),
         const SizedBox(width: 6),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: orange,
-            foregroundColor: currentTheme.onButton,
-            minimumSize: const Size(0, 26),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
+        Builder(
+          builder: (anchor) => FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: orange,
+              foregroundColor: currentTheme.onButton,
+              minimumSize: const Size(0, 26),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(6),
+              ),
             ),
-          ),
-          onPressed: busy
-              ? null
-              : shelvesPage
-              ? createShelf
-              : add,
-          icon: const Icon(Icons.add, size: 14),
-          label: Text(
-            shelvesPage ? 'Создать полку' : 'Добавить книгу',
-            style: const TextStyle(fontSize: 11),
+            onPressed: busy
+                ? null
+                : shelvesPage
+                ? createShelf
+                : shelf != null && shelf != _unsorted
+                ? () => shelfMenu(anchor, shelf!)
+                : add,
+            icon: const Icon(Icons.add, size: 14),
+            label: Text(
+              shelvesPage ? 'Создать полку' : 'Добавить книгу',
+              style: const TextStyle(fontSize: 11),
+            ),
           ),
         ),
       ],
@@ -1027,13 +1298,24 @@ class _LibraryState extends State<Library> {
         ),
       ),
       const SizedBox(width: 7),
-      card(
-        Padding(
-          padding: EdgeInsets.all(7),
-          child: Icon(Icons.tune, size: 18, color: ink),
+      Tooltip(
+        message: filters.active ? 'Фильтры активны' : 'Фильтры',
+        child: card(
+          Padding(
+            padding: const EdgeInsets.all(7),
+            child: Badge(
+              isLabelVisible: filters.active,
+              backgroundColor: orange,
+              child: Icon(
+                Icons.tune,
+                size: 18,
+                color: filters.active ? clay : ink,
+              ),
+            ),
+          ),
+          filterBooks,
+          radius: 6,
         ),
-        () => wip('Фильтры'),
-        radius: 6,
       ),
     ],
   );
@@ -1043,7 +1325,7 @@ class _LibraryState extends State<Library> {
       context,
       MaterialPageRoute(
         builder: (ctx) => _Statistics(
-          shelves: {for (final e in books) idOf(e): shelfOf(e)},
+          shelves: {for (final e in books) idOf(e): shelvesOf(e).first},
           formats: books.map(format).toList(),
           navigation: bottom(pick: pick, stats: true),
         ),
@@ -1166,30 +1448,40 @@ class _LibraryState extends State<Library> {
 
   @override
   Widget build(BuildContext context) {
-    final showingFiles = allFiles || query.isNotEmpty;
-    final matchingShelves = query.isNotEmpty && shelf == null
+    final showingFiles = allFiles || libraryResults || query.isNotEmpty;
+    final selectedShelf = shelf ?? filters.shelf;
+    final matchingShelves = query.isNotEmpty && shelf == null && !libraryResults
         ? shelves.where((name) => name.toLowerCase().contains(query)).toList()
         : <String>[];
     final filtered = showingFiles
         ? books
               .where(
                 (e) =>
-                    (shelf == null || shelfOf(e) == shelf) &&
+                    (selectedShelf == null ||
+                        shelvesOf(e).contains(selectedShelf)) &&
+                    (filters.status == null ||
+                        readingStatus(e) == filters.status) &&
+                    (filters.format == null || format(e) == filters.format) &&
+                    (filters.author == null ||
+                        bookAuthor(e) == filters.author) &&
                     [
                       filename(e),
                       title(e),
                       field(e, 'Автор'),
-                      shelfOf(e),
+                      ...shelvesOf(e),
                     ].any((v) => v.toLowerCase().contains(query)),
               )
               .toList()
         : <String>[];
+    if (showingFiles && (filters.sort != null || onHome)) {
+      sortEntries(filtered, filters.sort ?? defaultFilterSort);
+    }
     String? last;
     for (final e in books) {
       if (stat(e, 2) > (last == null ? 0 : stat(last, 2))) last = e;
     }
     return PopScope(
-      canPop: !allFiles && !shelvesPage && query.isEmpty,
+      canPop: onHome && !libraryResults && query.isEmpty,
       onPopInvokedWithResult: (popped, _) {
         if (!popped) navigate();
       },
@@ -1231,7 +1523,9 @@ class _LibraryState extends State<Library> {
                                       matchingShelves.isEmpty)
                                     Center(
                                       child: Text(
-                                        query.isEmpty
+                                        query.isEmpty &&
+                                                !filters.active &&
+                                                shelf != null
                                             ? 'На полке пока нет книг'
                                             : 'Ничего не найдено',
                                       ),

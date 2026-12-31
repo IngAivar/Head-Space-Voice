@@ -144,7 +144,12 @@ void main() {
     );
     await tester.pumpWidget(const MaterialApp(home: Library()));
     await tester.pumpAndSettle();
-    for (final label in ['Избранное', 'Добавить книгу', 'Сохранить']) {
+    for (final label in [
+      'Избранное',
+      'Добавить книгу',
+      'Загрузить новую книгу',
+      'Сохранить',
+    ]) {
       final item = find.text(label);
       await tester.ensureVisible(item);
       await tester.pumpAndSettle();

@@ -10,6 +10,32 @@ import 'package:headspace_voice/reading_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  for (final theme in ReadingTheme.values) {
+    testWidgets('Фон читалки до загрузки настроек — ${theme.label}', (t) async {
+      final previous = currentTheme;
+      addTearDown(() => appTheme.value = previous);
+      appTheme.value = theme;
+      final pending = Completer<String>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('books'),
+        (call) async => call.method == 'preferences' ? pending.future : null,
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme.material,
+          home: const Reader(id: 'test', title: 'Книга'),
+        ),
+      );
+      for (final ms in [0, 100, 300]) {
+        await t.pump(Duration(milliseconds: ms));
+        expect(
+          t.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+          theme.page,
+        );
+      }
+    });
+  }
+
   test('Подсветка сохраняет контраст текста во всех темах', () {
     for (final theme in ReadingTheme.values) {
       final a = theme.text.computeLuminance() + 0.05;
